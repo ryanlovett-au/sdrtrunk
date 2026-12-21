@@ -71,6 +71,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import javafx.application.Platform;
 import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonType;
+import javafx.stage.Window;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -279,6 +280,7 @@ public class SDRTrunk implements Listener<TunerEvent>
             return;
         }
 
+        Runtime.getRuntime().addShutdownHook(new Thread(this::processJvmExit, "sdrtrunk exit"));
         mLog.info("starting main application gui");
 
         Platform.runLater(() -> {
@@ -400,19 +402,52 @@ public class SDRTrunk implements Listener<TunerEvent>
         mDiagnosticMonitor.stop();
         mLog.info("Stopping spectral display ...");
 
-        if(mMainWindow != null)
+        try
         {
-            mMainWindow.dispose();
+            if(mMainWindow != null)
+            {
+                //The views can only be disposed on this thread once their window is hidden
+                FxToolkit.callAndWait(() -> {
+                    List.copyOf(Window.getWindows()).forEach(Window::hide);
+                    return null;
+                });
+                mMainWindow.dispose();
+            }
+
+            mConsoleAudioMixer.dispose();
+            mConsoleActivityRouter.dispose();
+
+            if(mWindowManager != null)
+            {
+                mWindowManager.shutdown();
+            }
+        }
+        catch(Exception e)
+        {
+            mLog.error("Error closing the windows", e);
         }
 
-        mConsoleAudioMixer.dispose();
-        mConsoleActivityRouter.dispose();
+        stopServices();
+    }
 
-        if(mWindowManager != null)
+    /**
+     * Stops the services when the JVM exits without the normal shutdown, for example when the user logs out, so that
+     * the playlist and console layout are saved and the database and tuners are closed.
+     */
+    private void processJvmExit()
+    {
+        if(mShutdown.compareAndSet(false, true))
         {
-            mWindowManager.shutdown();
+            mLog.info("Application is exiting ...");
+            stopServices();
         }
+    }
 
+    /**
+     * Stops the channels, saves the user's data and closes the database and tuners.
+     */
+    private void stopServices()
+    {
         mLog.info("Stopping channels ...");
         mPlaylistManager.getChannelProcessingManager().shutdown();
         mLog.info("Saving playlist ...");

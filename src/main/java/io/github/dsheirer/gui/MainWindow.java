@@ -375,7 +375,15 @@ public class MainWindow implements ApplicationWindowRegistry.IMainWindow
     @Override
     public void hideMainWindow()
     {
-        Platform.runLater(mStage::hide);
+        if(Platform.isFxApplicationThread())
+        {
+            //Hide now, so that the window doesn't count as visible when the other windows close with it (macOS Quit)
+            mStage.hide();
+        }
+        else
+        {
+            Platform.runLater(mStage::hide);
+        }
     }
 
     /**
