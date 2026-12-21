@@ -18,16 +18,7 @@
  */
 package io.github.dsheirer.configuration.transfer;
 
-import io.github.dsheirer.preference.application.ApplicationPreference;
-import io.github.dsheirer.preference.directory.DirectoryPreference;
-import io.github.dsheirer.preference.duplicate.CallManagementPreference;
-import io.github.dsheirer.preference.event.DecodeEventPreference;
-import io.github.dsheirer.preference.identifier.TalkgroupFormatPreference;
-import io.github.dsheirer.preference.mp3.MP3Preference;
-import io.github.dsheirer.preference.playback.PlaybackPreference;
-import io.github.dsheirer.preference.radioreference.RadioReferencePreference;
-import io.github.dsheirer.preference.record.RecordPreference;
-import io.github.dsheirer.preference.source.TunerPreference;
+import io.github.dsheirer.settings.Setting;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -63,22 +54,22 @@ public final class PreferenceTransfer
      * Whitelisted preference sections (node and key filter).
      */
     public static final List<Section> SECTIONS = List.of(
-        new Section("Application (theme, scale, channel auto-start)", nodePath(ApplicationPreference.class),
+        new Section("Application (theme, scale, channel auto-start)", nodePath(Setting.APPLICATION_THEME),
             key -> true),
-        new Section("Audio playback (output device, channels, tones)", nodePath(PlaybackPreference.class),
+        new Section("Audio playback (output device, channels, tones)", nodePath(Setting.PLAYBACK_AUDIO_DEVICE_NAME),
             key -> true),
-        new Section("Talkgroup and radio ID format", nodePath(TalkgroupFormatPreference.class), key -> true),
-        new Section("Duplicate call management", nodePath(CallManagementPreference.class), key -> true),
-        new Section("Decode event display", nodePath(DecodeEventPreference.class), key -> true),
-        new Section("MP3 encoding", nodePath(MP3Preference.class), key -> true),
-        new Section("Recording format", nodePath(RecordPreference.class), key -> true),
-        //Tuner preferences and multi-frequency channel preferences (ChannelMultiFrequencyPreference) share a node
-        new Section("Tuner channelizer and multi-frequency channels", nodePath(TunerPreference.class), key -> true),
-        new Section("RadioReference selections (without login)", nodePath(RadioReferencePreference.class),
-            key -> !RadioReferencePreference.USER_NAME.equals(key) && !RadioReferencePreference.PASSWORD.equals(key)),
-        new Section("Recording and event log maximum disk usage", nodePath(DirectoryPreference.class),
-            key -> DirectoryPreference.PREFERENCE_KEY_DIRECTORY_MAX_USAGE_RECORDINGS.equals(key) ||
-                DirectoryPreference.PREFERENCE_KEY_DIRECTORY_MAX_USAGE_EVENT_LOGS.equals(key)));
+        new Section("Talkgroup and radio ID format", nodePath(Setting.TALKGROUP_FORMAT), key -> true),
+        new Section("Duplicate call management", nodePath(Setting.CALL_PATCHGROUP_STREAMING), key -> true),
+        new Section("Decode event display", nodePath(Setting.DECODE_EVENT_TIMESTAMP_FORMAT), key -> true),
+        new Section("MP3 encoding", nodePath(Setting.MP3_SETTING), key -> true),
+        new Section("Recording format", nodePath(Setting.RECORD_AUDIO_FORMAT), key -> true),
+        //Tuner settings and the multi-frequency channel settings of earlier versions share a node
+        new Section("Tuner channelizer and multi-frequency channels", nodePath(Setting.TUNER_CHANNELIZER_TYPE), key -> true),
+        new Section("RadioReference selections (without login)", nodePath(Setting.RADIO_REFERENCE_LOCATION),
+            key -> !Setting.RADIO_REFERENCE_USER_NAME.getKey().equals(key) && !Setting.RADIO_REFERENCE_PASSWORD.getKey().equals(key)),
+        new Section("Recording and event log maximum disk usage", nodePath(Setting.DIRECTORY_MAX_USAGE_RECORDINGS),
+            key -> Setting.DIRECTORY_MAX_USAGE_RECORDINGS.getKey().equals(key) ||
+                Setting.DIRECTORY_MAX_USAGE_EVENT_LOGS.getKey().equals(key)));
 
     /**
      * Description of what isn't transferred, for display to the user.
@@ -91,22 +82,22 @@ public final class PreferenceTransfer
     }
 
     /**
-     * Preferences node path (relative to the sdrtrunk preferences root) that Preferences.userNodeForPackage() uses
-     * for the class: the class package relative to ROOT_PACKAGE, with '/' separators.
-     * @param preferenceClass to lookup
+     * Preferences node path of the setting, relative to the sdrtrunk preferences root node.
+     * @param setting to lookup
      * @return relative node path, for example 'preference/application'
      */
-    public static String nodePath(Class<?> preferenceClass)
+    public static String nodePath(Setting setting)
     {
-        String packageName = preferenceClass.getPackageName();
+        String root = ROOT_PACKAGE.replace('.', '/') + "/";
+        String path = setting.getNodePath();
+        path = path.startsWith("/") ? path.substring(1) : path;
 
-        if(!packageName.startsWith(ROOT_PACKAGE + "."))
+        if(!path.startsWith(root))
         {
-            throw new IllegalArgumentException("Class [" + preferenceClass.getName() + "] is not in package [" +
-                ROOT_PACKAGE + "]");
+            throw new IllegalArgumentException("Setting [" + setting + "] is not stored in [" + root + "]");
         }
 
-        return packageName.substring(ROOT_PACKAGE.length() + 1).replace('.', '/');
+        return path.substring(root.length());
     }
 
     /**

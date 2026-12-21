@@ -23,6 +23,9 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.dataformat.xml.JacksonXmlModule;
 import com.fasterxml.jackson.dataformat.xml.XmlMapper;
 import io.github.dsheirer.alias.Alias;
+import io.github.dsheirer.console.ConsoleLayoutManager;
+import io.github.dsheirer.database.playlist.PlaylistRecord;
+import io.github.dsheirer.playlist.PlaylistStore.PlaylistStoreException;
 import io.github.dsheirer.playlist.PlaylistV2;
 import io.github.dsheirer.source.tuner.TunerClass;
 import io.github.dsheirer.source.tuner.airspy.AirspyTunerConfiguration;
@@ -38,7 +41,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.Test;
@@ -88,6 +90,16 @@ public class ConfigurationBundleTest
     }
 
     /**
+     * Playlist source from a playlist file and the console layout file next to it.
+     */
+    private static ConfigurationExporter.PlaylistSource source(Path path, boolean current) throws Exception
+    {
+        Path layout = ConsoleLayoutManager.getSidecarPath(path);
+        return new ConfigurationExporter.PlaylistSource(PlaylistImporter.getPlaylistName(path.getFileName().toString()),
+            Files.readAllBytes(path), Files.exists(layout) ? Files.readAllBytes(layout) : null, current);
+    }
+
+    /**
      * Writes a zip file with the entries (name to content).
      */
     private Path writeZip(String fileName, Map<String,String> entries) throws Exception
@@ -126,8 +138,8 @@ public class ConfigurationBundleTest
 
         Path bundle = mTempDir.resolve(ConfigurationBundle.getDefaultFileName(LocalDate.of(2026, 10, 29)));
         ConfigurationExporter.ExportResult result = ConfigurationExporter.export(bundle,
-            List.of(new ConfigurationExporter.PlaylistSource(source.resolve("default.xml"), true),
-                new ConfigurationExporter.PlaylistSource(source.resolve("other.xml"), false)),
+            List.of(source(source.resolve("default.xml"), true),
+                source(source.resolve("other.xml"), false)),
             tunerState, preferences, "1.2.3", ZonedDateTime.now());
 
         assertEquals(List.of("default.xml", "other.xml"), result.playlists());
@@ -195,8 +207,7 @@ public class ConfigurationBundleTest
         Path source = mTempDir.resolve("source");
         writePlaylist(source.resolve("default.xml"), "Fire Dispatch");
         Path bundlePath = mTempDir.resolve("playlists-only.zip");
-        ConfigurationExporter.export(bundlePath, List.of(new ConfigurationExporter.PlaylistSource(
-            source.resolve("default.xml"), false)), null, null, null, ZonedDateTime.now());
+        ConfigurationExporter.export(bundlePath, List.of(source(source.resolve("default.xml"), false)), null, null, null, ZonedDateTime.now());
 
         ConfigurationBundle bundle = ConfigurationBundleReader.read(bundlePath);
         assertFalse(bundle.hasTunerState());
@@ -214,8 +225,8 @@ public class ConfigurationBundleTest
         Path bundlePath = mTempDir.resolve("unique.zip");
 
         ConfigurationExporter.ExportResult result = ConfigurationExporter.export(bundlePath, List.of(
-            new ConfigurationExporter.PlaylistSource(mTempDir.resolve("a").resolve("default.xml"), false),
-            new ConfigurationExporter.PlaylistSource(mTempDir.resolve("b").resolve("default.xml"), true)),
+            source(mTempDir.resolve("a").resolve("default.xml"), false),
+            source(mTempDir.resolve("b").resolve("default.xml"), true)),
             null, null, null, ZonedDateTime.now());
 
         assertEquals(List.of("default.xml", "default-2.xml"), result.playlists());
@@ -226,94 +237,94 @@ public class ConfigurationBundleTest
     }
 
     @Test
-    public void importWritesPlaylistsAndConsoleLayouts() throws Exception
+    public void importIntoNewInstallation() throws Exception
     {
         ConfigurationBundle bundle = ConfigurationBundleReader.read(exportBundle(mTempDir.resolve("source")));
-        Path target = mTempDir.resolve("target");
 
-        PlaylistImporter.Result result = PlaylistImporter.writePlaylists(bundle, bundle.getPlaylistNames(), target,
-            "20261029_101500");
+        //A new installation has an empty default playlist, which is loaded
+        TestLibrary library = new TestLibrary(mTempDir.resolve("target"));
+        library.add("default", new byte[0], null, 0);
+        library.mActive = "default";
+        assertTrue(PlaylistImporter.getExistingPlaylists(bundle.getPlaylistNames(), library).isEmpty());
 
-        assertEquals(2, result.written().size());
-        assertTrue(result.backups().isEmpty());
-        assertArrayEquals(bundle.getPlaylist("default.xml"), Files.readAllBytes(target.resolve("default.xml")));
-        assertArrayEquals(bundle.getPlaylist("other.xml"), Files.readAllBytes(target.resolve("other.xml")));
-        assertEquals(LAYOUT_A, Files.readString(target.resolve("default.console.json")));
-        assertFalse(Files.exists(target.resolve("other.console.json")));
+        PlaylistImporter.Result result = PlaylistImporter.importPlaylists(bundle, bundle.getPlaylistNames(), library,
+            "2026-12-21 10.15.00");
 
-        try(Stream<Path> files = Files.list(target))
-        {
-            assertEquals(3, files.count(), "No temporary files are left behind");
-        }
+        assertEquals(List.of("default", "other"), result.imported());
+        assertTrue(result.backups().isEmpty(), "The empty playlist is not kept");
+        assertEquals("default", result.active());
+        assertEquals("default", library.mActive);
+        assertEquals(java.util.Set.of("default", "other"), library.mPlaylists.keySet());
+        assertArrayEquals(bundle.getPlaylist("default.xml"), library.mPlaylists.get("default"));
+        assertArrayEquals(bundle.getPlaylist("other.xml"), library.mPlaylists.get("other"));
+        assertEquals(LAYOUT_A, Files.readString(library.getConsoleLayoutPath("default")));
+        assertFalse(Files.exists(library.getConsoleLayoutPath("other")));
     }
 
     @Test
-    public void importBacksUpReplacedFiles() throws Exception
+    public void importKeepsReplacedPlaylists() throws Exception
     {
         ConfigurationBundle bundle = ConfigurationBundleReader.read(exportBundle(mTempDir.resolve("source")));
-        Path target = mTempDir.resolve("target");
-        writePlaylist(target.resolve("default.xml"), "Existing");
-        Files.writeString(target.resolve("default.console.json"), LAYOUT_B);
-        writePlaylist(target.resolve("other.xml"), "Existing Other");
-        Files.writeString(target.resolve("other.console.json"), LAYOUT_B);
-        Files.writeString(target.resolve("default.xml.lck"), "");
-        byte[] existingDefault = Files.readAllBytes(target.resolve("default.xml"));
+        TestLibrary library = new TestLibrary(mTempDir.resolve("target"));
+        library.add("default", "existing".getBytes(), LAYOUT_B, 5);
+        library.add("other", "existing other".getBytes(), LAYOUT_B, 5);
+        library.mActive = "default";
 
         assertEquals(List.of("default.xml", "other.xml"),
-            PlaylistImporter.getExistingPlaylists(bundle.getPlaylistNames(), target));
+            PlaylistImporter.getExistingPlaylists(bundle.getPlaylistNames(), library));
 
-        PlaylistImporter.Result result = PlaylistImporter.writePlaylists(bundle, bundle.getPlaylistNames(), target,
-            "20261029_101500");
+        PlaylistImporter.Result result = PlaylistImporter.importPlaylists(bundle, bundle.getPlaylistNames(), library,
+            "2026-12-21 10.15.00");
 
-        //Replaced playlist and console layout files are backed up
-        Path defaultBackup = target.resolve("default.xml.pre-import-20261029_101500");
-        Path defaultLayoutBackup = target.resolve("default.console.json.pre-import-20261029_101500");
-        Path otherLayoutBackup = target.resolve("other.console.json.pre-import-20261029_101500");
-        assertTrue(result.backups().contains(defaultBackup));
-        assertTrue(result.backups().contains(defaultLayoutBackup));
-        assertTrue(result.backups().contains(otherLayoutBackup));
-        assertEquals(4, result.backups().size());
-        assertArrayEquals(existingDefault, Files.readAllBytes(defaultBackup));
-        assertEquals(LAYOUT_B, Files.readString(defaultLayoutBackup));
+        String backup = "default (before import 2026-12-21 10.15.00)";
+        assertEquals(List.of(backup, "other (before import 2026-12-21 10.15.00)"), result.backups());
+        assertArrayEquals("existing".getBytes(), library.mPlaylists.get(backup));
+        assertEquals(LAYOUT_B, Files.readString(library.getConsoleLayoutPath(backup)));
+        assertArrayEquals(bundle.getPlaylist("default.xml"), library.mPlaylists.get("default"));
+        assertEquals(LAYOUT_A, Files.readString(library.getConsoleLayoutPath("default")));
+        assertFalse(Files.exists(library.getConsoleLayoutPath("other")), "The bundle has no layout for this playlist");
 
-        //Imported files replace the existing files
-        assertArrayEquals(bundle.getPlaylist("default.xml"), Files.readAllBytes(target.resolve("default.xml")));
-        assertEquals(LAYOUT_A, Files.readString(target.resolve("default.console.json")));
-
-        //The bundle has no console layout for 'other' - the existing layout is moved aside
-        assertFalse(Files.exists(target.resolve("other.console.json")));
-        assertEquals(LAYOUT_B, Files.readString(otherLayoutBackup));
-
-        //A stale lock file would cause the playlist manager to restore the backup over the imported playlist
-        assertFalse(Files.exists(target.resolve("default.xml.lck")));
-
-        //A second import on the same timestamp doesn't overwrite the first backup
-        PlaylistImporter.Result second = PlaylistImporter.writePlaylists(bundle, List.of("default.xml"), target,
-            "20261029_101500");
-        assertTrue(second.backups().contains(target.resolve("default.xml.pre-import-20261029_101500-2")));
-        assertArrayEquals(existingDefault, Files.readAllBytes(defaultBackup));
+        //A second import with the same timestamp doesn't replace the first backup
+        PlaylistImporter.Result second = PlaylistImporter.importPlaylists(bundle, List.of("default.xml"), library,
+            "2026-12-21 10.15.00");
+        assertEquals(List.of("default (before import 2026-12-21 10.15.00 - 2)"), second.backups());
+        assertArrayEquals("existing".getBytes(), library.mPlaylists.get(backup));
     }
 
     @Test
     public void importOnlySelectedPlaylists() throws Exception
     {
         ConfigurationBundle bundle = ConfigurationBundleReader.read(exportBundle(mTempDir.resolve("source")));
-        Path target = mTempDir.resolve("target");
+        TestLibrary library = new TestLibrary(mTempDir.resolve("target"));
+        library.add("default", "existing".getBytes(), LAYOUT_B, 5);
+        library.mActive = "default";
 
-        PlaylistImporter.writePlaylists(bundle, List.of("other.xml"), target, "20261029_101500");
+        PlaylistImporter.Result result = PlaylistImporter.importPlaylists(bundle, List.of("other.xml"), library,
+            "2026-12-21 10.15.00");
 
-        assertTrue(Files.exists(target.resolve("other.xml")));
-        assertFalse(Files.exists(target.resolve("default.xml")));
-        assertFalse(Files.exists(target.resolve("default.console.json")));
+        assertNull(result.active(), "The active playlist doesn't change");
+        assertEquals("default", library.mActive);
+        assertArrayEquals("existing".getBytes(), library.mPlaylists.get("default"));
+        assertEquals(LAYOUT_B, Files.readString(library.getConsoleLayoutPath("default")));
+        assertTrue(library.mPlaylists.containsKey("other"));
     }
 
     @Test
-    public void targetPathRejectsTraversal()
+    public void failedImportRestoresTheExistingPlaylist() throws Exception
     {
-        Path target = mTempDir.resolve("target");
-        assertThrows(ConfigurationBundleException.class, () -> PlaylistImporter.getTargetPath(target, "../x.xml"));
-        assertThrows(ConfigurationBundleException.class, () -> PlaylistImporter.getTargetPath(target, "a/b.xml"));
-        assertThrows(ConfigurationBundleException.class, () -> PlaylistImporter.getTargetPath(target, ".."));
+        ConfigurationBundle bundle = ConfigurationBundleReader.read(exportBundle(mTempDir.resolve("source")));
+        TestLibrary library = new TestLibrary(mTempDir.resolve("target"));
+        library.add("default", "existing".getBytes(), LAYOUT_B, 5);
+        library.mActive = "default";
+        library.mFailImport = true;
+
+        assertThrows(java.io.IOException.class, () -> PlaylistImporter.importPlaylists(bundle, List.of("default.xml"),
+            library, "2026-12-21 10.15.00"));
+
+        assertEquals(java.util.Set.of("default"), library.mPlaylists.keySet());
+        assertArrayEquals("existing".getBytes(), library.mPlaylists.get("default"));
+        assertEquals("default", library.mActive);
+        assertEquals(LAYOUT_B, Files.readString(library.getConsoleLayoutPath("default")));
     }
 
     @Test
@@ -406,5 +417,108 @@ public class ConfigurationBundleTest
         assertFalse(bundle.hasTunerState());
         assertFalse(bundle.hasPreferences());
         assertEquals(0, bundle.getPreferenceCount());
+    }
+
+    /**
+     * In-memory playlists with console layout files in a directory.
+     */
+    private static class TestLibrary implements IPlaylistLibrary
+    {
+        private final Map<String,byte[]> mPlaylists = new LinkedHashMap<>();
+        private final Map<String,Integer> mAliasCounts = new LinkedHashMap<>();
+        private final Path mDirectory;
+        private String mActive;
+        private boolean mFailImport;
+
+        TestLibrary(Path directory) throws Exception
+        {
+            mDirectory = Files.createDirectories(directory);
+        }
+
+        void add(String name, byte[] content, String layout, int aliasCount) throws Exception
+        {
+            mPlaylists.put(name, content);
+            mAliasCounts.put(name, aliasCount);
+
+            if(layout != null)
+            {
+                Files.writeString(getConsoleLayoutPath(name), layout);
+            }
+        }
+
+        private PlaylistRecord getRecord(String name)
+        {
+            return new PlaylistRecord(1, name, 1, 0, 0, 0, mAliasCounts.get(name));
+        }
+
+        @Override
+        public List<PlaylistRecord> getPlaylists()
+        {
+            return mPlaylists.keySet().stream().map(this::getRecord).toList();
+        }
+
+        @Override
+        public String getActivePlaylistName()
+        {
+            return mActive;
+        }
+
+        @Override
+        public byte[] exportPlaylist(String name)
+        {
+            return mPlaylists.get(name);
+        }
+
+        @Override
+        public PlaylistRecord importPlaylist(byte[] xml, String name) throws PlaylistStoreException
+        {
+            if(mFailImport || mPlaylists.containsKey(name))
+            {
+                throw new PlaylistStoreException("Unable to import");
+            }
+
+            mPlaylists.put(name, xml);
+            mAliasCounts.put(name, 1);
+            return getRecord(name);
+        }
+
+        @Override
+        public void renamePlaylist(String name, String newName) throws PlaylistStoreException
+        {
+            mPlaylists.put(newName, mPlaylists.remove(name));
+            mAliasCounts.put(newName, mAliasCounts.remove(name));
+            mActive = name.equals(mActive) ? newName : mActive;
+
+            try
+            {
+                if(Files.exists(getConsoleLayoutPath(name)))
+                {
+                    Files.move(getConsoleLayoutPath(name), getConsoleLayoutPath(newName));
+                }
+            }
+            catch(java.io.IOException ioe)
+            {
+                throw new PlaylistStoreException("Unable to rename");
+            }
+        }
+
+        @Override
+        public void deletePlaylist(String name)
+        {
+            assertFalse(name.equals(mActive), "The active playlist can't be deleted");
+            mPlaylists.remove(name);
+        }
+
+        @Override
+        public void selectPlaylist(String name)
+        {
+            mActive = name;
+        }
+
+        @Override
+        public Path getConsoleLayoutPath(String name)
+        {
+            return ConsoleLayoutManager.getLayoutPath(mDirectory, name);
+        }
     }
 }

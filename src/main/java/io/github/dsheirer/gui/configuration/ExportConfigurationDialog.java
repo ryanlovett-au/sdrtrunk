@@ -22,10 +22,10 @@ import io.github.dsheirer.configuration.transfer.ConfigurationBundle;
 import io.github.dsheirer.configuration.transfer.ConfigurationExporter;
 import io.github.dsheirer.configuration.transfer.ConfigurationTransferService;
 import io.github.dsheirer.configuration.transfer.PreferenceTransfer;
+import io.github.dsheirer.playlist.PlaylistStore.PlaylistStoreException;
 import io.github.dsheirer.source.tuner.configuration.TunerConfigurationState;
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -37,6 +37,7 @@ import javafx.scene.Node;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
+import javafx.scene.control.Label;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.Separator;
 import javafx.scene.control.Tooltip;
@@ -56,7 +57,7 @@ public class ExportConfigurationDialog extends Dialog<Void>
     private static final String TITLE = "Export Configuration";
 
     private final ConfigurationTransferService mService;
-    private final Map<CheckBox,Path> mPlaylistCheckBoxes = new LinkedHashMap<>();
+    private final Map<CheckBox,String> mPlaylistCheckBoxes = new LinkedHashMap<>();
     private final CheckBox mTunersCheckBox = new CheckBox();
     private final CheckBox mPreferencesCheckBox = new CheckBox();
     private final ButtonType mExportButtonType = new ButtonType("Export…", ButtonBar.ButtonData.OK_DONE);
@@ -81,22 +82,26 @@ public class ExportConfigurationDialog extends Dialog<Void>
         content.getChildren().add(ConfigurationDialogSupport.createNote("Each playlist includes its aliases, " +
             "channels, streaming and channel maps, and its console layout (groups, cards, volume, mute and pan)."));
 
-        for(ConfigurationTransferService.PlaylistInfo playlist: mService.getPlaylists())
+        try
         {
-            CheckBox checkBox = new CheckBox(getPlaylistLabel(playlist));
-            checkBox.setTooltip(new Tooltip(playlist.path().toString()));
-            checkBox.setSelected(playlist.current() && playlist.exists());
-            checkBox.setDisable(!playlist.exists());
-            checkBox.selectedProperty().addListener((observable, oldValue, newValue) -> updateButtons());
-            mPlaylistCheckBoxes.put(checkBox, playlist.path());
-            content.getChildren().add(checkBox);
+            for(ConfigurationTransferService.PlaylistInfo playlist: mService.getPlaylists())
+            {
+                CheckBox checkBox = new CheckBox(getPlaylistLabel(playlist));
+                checkBox.setSelected(playlist.current());
+                checkBox.selectedProperty().addListener((observable, oldValue, newValue) -> updateButtons());
+                mPlaylistCheckBoxes.put(checkBox, playlist.name());
+                content.getChildren().add(checkBox);
+            }
+        }
+        catch(PlaylistStoreException pse)
+        {
+            mLog.error("Error reading playlists", pse);
+            content.getChildren().add(new Label("Unable to read the playlists: " + pse.getMessage()));
         }
 
         TunerConfigurationState tunerState = mService.getTunerState();
-        mTunersCheckBox.setText("Tuner settings (" + tunerState.getTunerConfigurations().size() + " tuner(s), " +
-            tunerState.getDisabledTuners().size() + " disabled tuner(s))");
-        mTunersCheckBox.setTooltip(new Tooltip("Gain, PPM, sample rate and other settings per tuner (matched by " +
-            "serial number), and which tuners are disabled"));
+        mTunersCheckBox.setText("Tuner settings (" + tunerState.getTunerConfigurations().size() + " tuner(s))");
+        mTunersCheckBox.setTooltip(new Tooltip("Gain, PPM, sample rate and other settings of each tuner"));
         mTunersCheckBox.setSelected(true);
         mTunersCheckBox.selectedProperty().addListener((observable, oldValue, newValue) -> updateButtons());
 
@@ -140,7 +145,7 @@ public class ExportConfigurationDialog extends Dialog<Void>
     private static String getPlaylistLabel(ConfigurationTransferService.PlaylistInfo playlist)
     {
         StringBuilder sb = new StringBuilder();
-        sb.append(playlist.path().getFileName());
+        sb.append(playlist.name());
 
         List<String> notes = new ArrayList<>();
 
@@ -149,11 +154,7 @@ public class ExportConfigurationDialog extends Dialog<Void>
             notes.add("current playlist");
         }
 
-        if(!playlist.exists())
-        {
-            notes.add("file not found");
-        }
-        else if(playlist.consoleLayout())
+        if(playlist.consoleLayout())
         {
             notes.add("with console layout");
         }
@@ -226,9 +227,9 @@ public class ExportConfigurationDialog extends Dialog<Void>
             file = new File(file.getParentFile(), file.getName() + ConfigurationBundle.FILE_EXTENSION);
         }
 
-        List<Path> playlists = new ArrayList<>();
+        List<String> playlists = new ArrayList<>();
 
-        for(Map.Entry<CheckBox,Path> entry: mPlaylistCheckBoxes.entrySet())
+        for(Map.Entry<CheckBox,String> entry: mPlaylistCheckBoxes.entrySet())
         {
             if(entry.getKey().isSelected())
             {

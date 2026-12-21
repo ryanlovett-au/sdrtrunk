@@ -18,14 +18,15 @@
  */
 package io.github.dsheirer.module.decode.dmr;
 
+import io.github.dsheirer.module.decode.event.ActivitySummary;
 import com.google.common.eventbus.Subscribe;
 import io.github.dsheirer.channel.state.ChangeChannelTimeoutEvent;
-import io.github.dsheirer.channel.state.DecoderStateEvent;
 import io.github.dsheirer.channel.state.DecoderStateEvent.Event;
+import io.github.dsheirer.channel.state.DecoderStateEvent;
 import io.github.dsheirer.channel.state.State;
 import io.github.dsheirer.channel.state.TimeslotDecoderState;
-import io.github.dsheirer.controller.channel.Channel;
 import io.github.dsheirer.controller.channel.Channel.ChannelType;
+import io.github.dsheirer.controller.channel.Channel;
 import io.github.dsheirer.controller.channel.ChannelConfigurationChangeNotification;
 import io.github.dsheirer.identifier.Form;
 import io.github.dsheirer.identifier.Identifier;
@@ -33,9 +34,10 @@ import io.github.dsheirer.identifier.IdentifierClass;
 import io.github.dsheirer.identifier.IdentifierCollection;
 import io.github.dsheirer.identifier.MutableIdentifierCollection;
 import io.github.dsheirer.identifier.Role;
-import io.github.dsheirer.identifier.alias.DmrTalkerAliasIdentifier;
+import io.github.dsheirer.identifier.alias.TalkerAliasIdentifier;
+import io.github.dsheirer.identifier.alias.TalkerAliasManager;
+import io.github.dsheirer.identifier.alias.TalkerAliasTracker;
 import io.github.dsheirer.identifier.integer.IntegerIdentifier;
-import io.github.dsheirer.identifier.radio.RadioIdentifier;
 import io.github.dsheirer.identifier.talkgroup.TalkgroupIdentifier;
 import io.github.dsheirer.log.LoggingSuppressor;
 import io.github.dsheirer.message.EmptyTimeslotPlaceholderMessage;
@@ -78,12 +80,11 @@ import io.github.dsheirer.module.decode.dmr.message.data.lc.full.TalkerAliasComp
 import io.github.dsheirer.module.decode.dmr.message.data.lc.full.UnitToUnitVoiceChannelUser;
 import io.github.dsheirer.module.decode.dmr.message.data.lc.full.hytera.HyteraGroupVoiceChannelUser;
 import io.github.dsheirer.module.decode.dmr.message.data.lc.full.hytera.HyteraUnitToUnitVoiceChannelUser;
-import io.github.dsheirer.module.decode.dmr.message.data.lc.full.motorola.CapacityMaxTalkerAlias;
-import io.github.dsheirer.module.decode.dmr.message.data.lc.full.motorola.CapacityMaxTalkerAliasContinuation;
 import io.github.dsheirer.module.decode.dmr.message.data.lc.full.motorola.CapacityMaxVoiceChannelUser;
-import io.github.dsheirer.module.decode.dmr.message.data.lc.full.motorola.CapacityPlusEncryptedVoiceChannelUser;
+import io.github.dsheirer.module.decode.dmr.message.data.lc.full.motorola.MotorolaRasGroupVoiceChannelUser;
 import io.github.dsheirer.module.decode.dmr.message.data.lc.full.motorola.CapacityPlusWideAreaVoiceChannelUser;
 import io.github.dsheirer.module.decode.dmr.message.data.lc.full.motorola.MotorolaGroupVoiceChannelUser;
+import io.github.dsheirer.module.decode.dmr.message.data.lc.full.motorola.MotorolaUnitToUnitVoiceChannelUser;
 import io.github.dsheirer.module.decode.dmr.message.data.lc.shorty.CapacityPlusRestChannel;
 import io.github.dsheirer.module.decode.dmr.message.data.packet.DMRPacketMessage;
 import io.github.dsheirer.module.decode.dmr.message.data.packet.UDTShortMessageService;
@@ -114,7 +115,7 @@ import io.github.dsheirer.source.tuner.channel.rotation.AddChannelRotationActive
 import io.github.dsheirer.util.PacketUtil;
 import java.util.List;
 import java.util.Map;
-import org.jdesktop.swingx.mapviewer.GeoPosition;
+import io.github.dsheirer.map.GeoPosition;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -140,7 +141,13 @@ public class DMRDecoderState extends TimeslotDecoderState implements INetworkSit
     private DecodeQualityTracker mDecodeQualityTracker;
     private DMRTrafficChannelManager mTrafficChannelManager;
     private DecodeEvent mCurrentCallEvent;
+    //Call event of the call that just ended, for a talker alias that completes after the call ends
+    private DecodeEvent mEndedCallEvent;
+    //Keeps the talker alias matched to the talking radio and assigns received talker aliases to the right radio
+    private final TalkerAliasTracker mTalkerAliasTracker = new TalkerAliasTracker(getIdentifierCollection(),
+            this::getTalkerAliasManager, TalkerAliasTracker.BetweenCalls.PREVIOUS_TALKER);
     private boolean mIgnoreCRCChecksums;
+    private DMRColorCodeGate mColorCodeGate = new DMRColorCodeGate(null);
     private DMRDecoderState mSisterDecoderState;
 
     /**
@@ -167,6 +174,7 @@ public class DMRDecoderState extends TimeslotDecoderState implements INetworkSit
         if(channel.getDecodeConfiguration() instanceof DecodeConfigDMR config)
         {
             mIgnoreCRCChecksums = config.getIgnoreCRCChecksums();
+            mColorCodeGate = new DMRColorCodeGate(config.getColorCodeFilter());
         }
     }
 
@@ -348,9 +356,18 @@ public class DMRDecoderState extends TimeslotDecoderState implements INetworkSit
 
         if(message.getTimeslot() == getTimeslot())
         {
+            //Color code filter: drop bursts from co-channel transmitters with a non-matching color code
+            if(!mColorCodeGate.passes(message))
+            {
+                return;
+            }
+
             if(message instanceof VoiceMessage voice)
             {
-                processVoice(voice);
+                if(isValid(voice))
+                {
+                    processVoice(voice);
+                }
             }
             else if(message instanceof DataMessage data)
             {
@@ -377,8 +394,11 @@ public class DMRDecoderState extends TimeslotDecoderState implements INetworkSit
                 broadcast(new DecoderStateEvent(this, Event.CONTINUATION, State.ACTIVE, getTimeslot()));
             }
         }
-        //SLCO messages on timeslot 0 to catch capacity plus rest channel events
-        else if(isValid(message) && message.getTimeslot() == 0 && message instanceof LCMessage lcMessage)
+        //SLCO messages on timeslot 0 to catch capacity plus rest channel events.  The CACH carries no color code, so
+        //apply the color code filter's decision for this timeslot's most recent bursts: a rest channel SLCO from a
+        //co-channel site with a different color code shouldn't retune the channel.
+        else if(isValid(message) && message.getTimeslot() == 0 && message instanceof LCMessage lcMessage &&
+                mColorCodeGate.passes(message))
         {
             processLinkControl(lcMessage, false);
         }
@@ -1189,8 +1209,8 @@ public class DMRDecoderState extends TimeslotDecoderState implements INetworkSit
                     updateRestChannel(((CapacityPlusRestChannel)message).getRestChannel());
                 }
                 break;
-            case FULL_CAPACITY_PLUS_ENCRYPTED_VOICE_CHANNEL_USER:
-                if(message instanceof CapacityPlusEncryptedVoiceChannelUser cpgvcu)
+            case FULL_MOTOROLA_RAS_GROUP_VOICE_CHANNEL_USER:
+                if(message instanceof MotorolaRasGroupVoiceChannelUser cpgvcu)
                 {
                     if(isTerminator)
                     {
@@ -1225,6 +1245,25 @@ public class DMRDecoderState extends TimeslotDecoderState implements INetworkSit
                     }
                 }
                 break;
+            case FULL_MOTOROLA_UNIT_TO_UNIT_VOICE_CHANNEL_USER:
+            case FULL_MOTOROLA_RAS_UNIT_TO_UNIT_VOICE_CHANNEL_USER:
+                if(message instanceof MotorolaUnitToUnitVoiceChannelUser muuvcu)
+                {
+                    if(isTerminator)
+                    {
+                        closeCurrentCallEvent(message.getTimestamp());
+                        getIdentifierCollection().remove(Role.FROM);
+                        getIdentifierCollection().update(muuvcu.getTargetRadio());
+                    }
+                    else
+                    {
+                        getIdentifierCollection().update(message.getIdentifiers());
+                        ServiceOptions serviceOptions = muuvcu.getServiceOptions();
+                        updateCurrentCall(serviceOptions.isEncrypted() ? DecodeEventType.CALL_UNIT_TO_UNIT_ENCRYPTED :
+                                DecodeEventType.CALL_UNIT_TO_UNIT, serviceOptions.toString(), message.getTimestamp());
+                    }
+                }
+                break;
             case FULL_CAPACITY_MAX_GROUP_VOICE_CHANNEL_USER:
                 if(message instanceof CapacityMaxVoiceChannelUser cmvcu)
                 {
@@ -1240,73 +1279,6 @@ public class DMRDecoderState extends TimeslotDecoderState implements INetworkSit
                         ServiceOptions serviceOptions = cmvcu.getServiceOptions();
                         updateCurrentCall(serviceOptions.isEncrypted() ? DecodeEventType.CALL_GROUP_ENCRYPTED :
                                 DecodeEventType.CALL_GROUP, serviceOptions.toString(), message.getTimestamp());
-                    }
-                }
-                break;
-            case FULL_CAPACITY_MAX_TALKER_ALIAS:
-                if(message instanceof CapacityMaxTalkerAlias alias)
-                {
-                    //If we have a talker alias identifier, append this value.
-                    Identifier existing = getIdentifierCollection().getIdentifier(IdentifierClass.USER, Form.TALKER_ALIAS, Role.FROM);
-
-                    if(existing instanceof DmrTalkerAliasIdentifier talkerAlias &&
-                            !talkerAlias.equals(alias.getTalkerAliasIdentifier()) &&
-                            !talkerAlias.getValue().contains(alias.getTalkerAliasIdentifier().getValue()))
-                    {
-                        //Concatenate the existing talker alias fragment with the base alias value.
-                        DmrTalkerAliasIdentifier updated = DmrTalkerAliasIdentifier
-                                .create(alias.getTalkerAliasIdentifier().getValue() + talkerAlias.getValue());
-                        getIdentifierCollection().update(updated);
-
-                        Identifier fromRadio = getIdentifierCollection().getFromIdentifier();
-
-                        if(hasTrafficChannelManager() && fromRadio instanceof RadioIdentifier radio)
-                        {
-                            mTrafficChannelManager.getTalkerAliasManager().update(radio, updated);
-                        }
-                    }
-                    else
-                    {
-                        getIdentifierCollection().update(alias.getTalkerAliasIdentifier());
-                    }
-
-                    if(mCurrentCallEvent != null)
-                    {
-                        broadcast(mCurrentCallEvent);
-                    }
-                }
-                break;
-            case FULL_CAPACITY_MAX_TALKER_ALIAS_CONTINUATION:
-                if(message instanceof CapacityMaxTalkerAliasContinuation alias)
-                {
-                    //If we have a talker alias identifier, append this value.
-                    Identifier existing = getIdentifierCollection().getIdentifier(IdentifierClass.USER, Form.TALKER_ALIAS, Role.FROM);
-
-                    if(existing instanceof DmrTalkerAliasIdentifier talkerAlias &&
-                            !talkerAlias.equals(alias.getTalkerAliasIdentifier()) &&
-                            !talkerAlias.getValue().contains(alias.getTalkerAliasIdentifier().getValue()))
-                    {
-                        //Concatenate the existing talker alias value with the updated continuation fragment.
-                        DmrTalkerAliasIdentifier updated = DmrTalkerAliasIdentifier.create(talkerAlias.getValue() +
-                                alias.getTalkerAliasIdentifier().getValue());
-                        getIdentifierCollection().update(updated);
-
-                        Identifier fromRadio = getIdentifierCollection().getFromIdentifier();
-
-                        if(hasTrafficChannelManager() && fromRadio instanceof RadioIdentifier radio)
-                        {
-                            mTrafficChannelManager.getTalkerAliasManager().update(radio, updated);
-                        }
-                    }
-                    else
-                    {
-                        //Temporarily place the continuation fragment alias into the identifier collection.
-                        getIdentifierCollection().update(alias.getTalkerAliasIdentifier());
-                    }
-
-                    if(mCurrentCallEvent != null)
-                    {
-                        broadcast(mCurrentCallEvent);
                     }
                 }
                 break;
@@ -1431,9 +1403,51 @@ public class DMRDecoderState extends TimeslotDecoderState implements INetworkSit
             case FULL_STANDARD_TALKER_ALIAS_COMPLETE:
                 if(message instanceof TalkerAliasComplete tac && tac.hasTalkerAliasIdentifier())
                 {
-                    getIdentifierCollection().update(tac.getTalkerAliasIdentifier());
+                    processTalkerAlias(tac.getTalkerAliasIdentifier(), tac.getTimestamp());
                 }
                 break;
+        }
+    }
+
+    /**
+     * Talker alias manager shared with the traffic channel manager, or null when there's no traffic channel manager.
+     */
+    private TalkerAliasManager getTalkerAliasManager()
+    {
+        return hasTrafficChannelManager() ? mTrafficChannelManager.getTalkerAliasManager() : null;
+    }
+
+    /**
+     * Processes a talker alias: stores it for the talking radio and adds it to the call that it belongs to.
+     * @param talkerAlias that was received
+     * @param timestamp of the message
+     */
+    private void processTalkerAlias(TalkerAliasIdentifier talkerAlias, long timestamp)
+    {
+        switch(mTalkerAliasTracker.received(talkerAlias, null, timestamp))
+        {
+            case CURRENT_CALL ->
+            {
+                if(mCurrentCallEvent != null)
+                {
+                    mCurrentCallEvent.setIdentifierCollection(getIdentifierCollection().copyOf());
+                    broadcast(mCurrentCallEvent);
+                }
+            }
+            case ENDED_CALL ->
+            {
+                //Alias completed after the call ended: add it to that call's event when it's the same talker
+                if(mEndedCallEvent != null && TalkerAliasTracker.isSameRadio(mTalkerAliasTracker.getEndedCallRadio(),
+                        mEndedCallEvent.getIdentifierCollection().getIdentifier(IdentifierClass.USER, Form.RADIO, Role.FROM)))
+                {
+                    MutableIdentifierCollection mic = new MutableIdentifierCollection(
+                            mEndedCallEvent.getIdentifierCollection().getIdentifiers());
+                    mic.update(talkerAlias);
+                    mEndedCallEvent.setIdentifierCollection(mic);
+                    broadcast(mEndedCallEvent);
+                }
+            }
+            default -> {} //Stored for the radio, for the radio's next call
         }
     }
 
@@ -1444,6 +1458,8 @@ public class DMRDecoderState extends TimeslotDecoderState implements INetworkSit
      */
     private void updateEncryptedCall(EmbeddedEncryptionParameters embeddedEncryptionParameters, boolean isGroup, long timestamp)
     {
+        mTalkerAliasTracker.callActivity(timestamp);
+
         if(mCurrentCallEvent != null)
         {
             String details = mCurrentCallEvent.getDetails();;
@@ -1481,6 +1497,9 @@ public class DMRDecoderState extends TimeslotDecoderState implements INetworkSit
      */
     private void updateCurrentCall(DecodeEventType type, String details, long timestamp)
     {
+        //Keep the talker alias matched to the talking radio before the call event copies the identifiers
+        mTalkerAliasTracker.callActivity(timestamp);
+
         Event event = (mCurrentCallEvent == null ? Event.START : Event.CONTINUATION);
 
         //Create a repeater channel descriptor if we don't have one
@@ -1532,41 +1551,39 @@ public class DMRDecoderState extends TimeslotDecoderState implements INetworkSit
         {
             mCurrentCallEvent.end(timestamp);
             broadcast(mCurrentCallEvent);
+            mEndedCallEvent = mCurrentCallEvent;
             mCurrentCallEvent = null;
         }
 
-        getIdentifierCollection().remove(IdentifierClass.USER, Form.TALKER_ALIAS, Role.FROM);
+        //Remembers the talker for a talker alias that completes after the call, and removes the talker alias
+        mTalkerAliasTracker.callEnded();
         getIdentifierCollection().remove(IdentifierClass.USER, Form.TONE, Role.FROM);
     }
 
     @Override
     public String getActivitySummary()
     {
-        StringBuilder sb = new StringBuilder();
+        //Only add the talker alias summary to timeslot 1 activity summary since we aggregate across both timeslots.
+        boolean addAliases = getTimeslot() == TimeslotMessage.TIMESLOT_1 && hasTrafficChannelManager();
 
-        boolean networkAdded = false;
+        if(mNetworkConfigurationMonitor == null && !addAliases)
+        {
+            return "";
+        }
+
+        ActivitySummary summary = new ActivitySummary("DMR");
 
         if(mNetworkConfigurationMonitor != null)
         {
-            sb.append(mNetworkConfigurationMonitor.getActivitySummary());
-            networkAdded = true;
+            mNetworkConfigurationMonitor.addActivitySummary(summary);
         }
 
-        //Only add the talker alias summary to timeslot 1 activity summary since we aggregate across both timeslots.
-        if(getTimeslot() == TimeslotMessage.TIMESLOT_1)
+        if(addAliases)
         {
-            if(networkAdded)
-            {
-                sb.append("\n");
-            }
-
-            if(hasTrafficChannelManager())
-            {
-                sb.append(mTrafficChannelManager.getTalkerAliasManager().getAliasSummary());
-            }
+            mTrafficChannelManager.getTalkerAliasManager().addAliasSummary(summary);
         }
 
-        return sb.toString();
+        return summary.toString();
     }
 
     @Override
@@ -1576,6 +1593,7 @@ public class DMRDecoderState extends TimeslotDecoderState implements INetworkSit
         {
             case REQUEST_RESET:
                 resetState();
+                mColorCodeGate.reset();
 
                 if(mDecodeQualityTracker != null)
                 {

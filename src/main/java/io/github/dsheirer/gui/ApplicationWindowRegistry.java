@@ -20,6 +20,7 @@ package io.github.dsheirer.gui;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,8 +41,7 @@ import org.slf4j.LoggerFactory;
  * - invoke showMainWindow() to re-show a hidden main window (e.g. from a menu item or button).
  *
  * Threading: the main window implementation is responsible for dispatching show/hide requests to its UI thread.
- * The exitApplication() shutdown sequence runs on the calling thread and should be invoked on the Swing event dispatch
- * thread (e.g. from a JavaFX window use EventQueue.invokeLater(registry::exitApplication)).
+ * The exitApplication() shutdown sequence runs on the exit executor, so it can be invoked from any thread.
  */
 public class ApplicationWindowRegistry
 {
@@ -51,6 +51,7 @@ public class ApplicationWindowRegistry
     private final AtomicBoolean mShutdownStarted = new AtomicBoolean();
     private final Runnable mShutdownAction;
     private final Runnable mExitAction;
+    private final Executor mExitExecutor;
     private IMainWindow mMainWindow;
 
     /**
@@ -60,8 +61,20 @@ public class ApplicationWindowRegistry
      */
     public ApplicationWindowRegistry(Runnable shutdownAction, Runnable exitAction)
     {
+        this(shutdownAction, exitAction, Runnable::run);
+    }
+
+    /**
+     * Constructs an instance
+     * @param shutdownAction to perform application shutdown processing (invoked once)
+     * @param exitAction to terminate the application (e.g. System.exit(0)), invoked after the shutdown action
+     * @param exitExecutor that runs the shutdown and exit actions
+     */
+    public ApplicationWindowRegistry(Runnable shutdownAction, Runnable exitAction, Executor exitExecutor)
+    {
         mShutdownAction = shutdownAction;
         mExitAction = exitAction;
+        mExitExecutor = exitExecutor;
     }
 
     /**
@@ -197,26 +210,34 @@ public class ApplicationWindowRegistry
     {
         if(mShutdownStarted.compareAndSet(false, true))
         {
-            try
-            {
-                if(mShutdownAction != null)
-                {
-                    mShutdownAction.run();
-                }
-            }
-            catch(Exception e)
-            {
-                mLog.error("Error during application shutdown", e);
-            }
-
-            if(mExitAction != null)
-            {
-                mExitAction.run();
-            }
+            mExitExecutor.execute(this::runExitActions);
         }
         else
         {
             mLog.debug("Application shutdown already started - ignoring exit request");
+        }
+    }
+
+    /**
+     * Runs the shutdown action and then the exit action.
+     */
+    private void runExitActions()
+    {
+        try
+        {
+            if(mShutdownAction != null)
+            {
+                mShutdownAction.run();
+            }
+        }
+        catch(Throwable t)
+        {
+            mLog.error("Error during application shutdown", t);
+        }
+
+        if(mExitAction != null)
+        {
+            mExitAction.run();
         }
     }
 

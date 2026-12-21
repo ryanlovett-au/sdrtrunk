@@ -19,6 +19,7 @@
 package io.github.dsheirer.alias;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.dataformat.xml.annotation.JacksonXmlProperty;
 import com.fasterxml.jackson.dataformat.xml.annotation.JacksonXmlRootElement;
 import io.github.dsheirer.alias.action.AliasAction;
@@ -26,6 +27,7 @@ import io.github.dsheirer.alias.id.AliasID;
 import io.github.dsheirer.alias.id.AliasIDType;
 import io.github.dsheirer.alias.id.broadcast.BroadcastChannel;
 import io.github.dsheirer.alias.id.priority.Priority;
+import io.github.dsheirer.alias.id.follow.DoNotFollow;
 import io.github.dsheirer.alias.id.record.Record;
 import io.github.dsheirer.alias.id.talkgroup.StreamAsTalkgroup;
 import java.awt.Color;
@@ -76,6 +78,7 @@ public class Alias
     private ObservableList<AliasAction> mAliasActions = FXCollections.observableArrayList();
     private ObjectProperty<StreamAsTalkgroup> mStreamTalkgroupAlias = new SimpleObjectProperty<>();
     private String mUuid;
+    private int mUid;
 
     /**
      * Constructs an instance and sets the specified name.
@@ -277,6 +280,23 @@ public class Alias
     {
         mUuid = UUID.randomUUID().toString();
         return mUuid;
+    }
+
+    /**
+     * Persistent unique id of the alias within its playlist, or 0 when it isn't assigned yet.  It stays the same
+     * across restarts.  The alias model assigns it.
+     * @see io.github.dsheirer.playlist.UidAssigner
+     */
+    @JacksonXmlProperty(isAttribute = true, localName = "uid")
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    public int getUid()
+    {
+        return mUid;
+    }
+
+    public void setUid(int uid)
+    {
+        mUid = uid;
     }
 
     /**
@@ -657,6 +677,47 @@ public class Alias
         if(recordable)
         {
             addAliasID(new Record());
+        }
+    }
+
+    /**
+     * Inspects the alias for a do not follow alias id.  Traffic channel managers don't allocate a traffic channel for
+     * channel grants to an alias that is set to do not follow.  Default is false.
+     */
+    @JsonIgnore
+    public boolean isDoNotFollow()
+    {
+        for(AliasID aliasID: mAliasIDs)
+        {
+            if(aliasID instanceof DoNotFollow)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Sets or removes the do not follow alias ID for this alias.
+     */
+    public void setDoNotFollow(boolean doNotFollow)
+    {
+        AliasID doNotFollowID = null;
+
+        for(AliasID aliasID: mAliasIDs)
+        {
+            if(aliasID instanceof DoNotFollow)
+            {
+                doNotFollowID = aliasID;
+            }
+        }
+
+        removeAliasID(doNotFollowID);
+
+        if(doNotFollow)
+        {
+            addAliasID(new DoNotFollow());
         }
     }
 

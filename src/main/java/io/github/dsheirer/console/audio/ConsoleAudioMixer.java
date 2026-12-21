@@ -29,9 +29,9 @@ import io.github.dsheirer.console.ConsoleLayoutEvent;
 import io.github.dsheirer.console.ConsoleLayoutManager;
 import io.github.dsheirer.controller.NamingThreadFactory;
 import io.github.dsheirer.eventbus.MyEventBus;
-import io.github.dsheirer.preference.PreferenceType;
-import io.github.dsheirer.preference.UserPreferences;
-import io.github.dsheirer.preference.playback.PlayTestAudioRequest;
+import io.github.dsheirer.settings.Settings;
+import io.github.dsheirer.settings.SettingsType;
+import io.github.dsheirer.settings.playback.PlayTestAudioRequest;
 import io.github.dsheirer.sample.Broadcaster;
 import io.github.dsheirer.sample.Listener;
 import java.util.concurrent.Executors;
@@ -71,7 +71,7 @@ public class ConsoleAudioMixer implements Listener<AudioSegment>
     private final Broadcaster<ConsoleAudioLevels> mLevelBroadcaster = new Broadcaster<>();
     private final Broadcaster<String> mClearAudioAlertBroadcaster = new Broadcaster<>();
     private final AtomicReference<ConsoleAudioLevels> mPendingLevels = new AtomicReference<>();
-    private final UserPreferences mUserPreferences;
+    private final Settings mSettings;
     private final ConsoleLayoutManager mConsoleLayoutManager;
     private final AudioPlaybackManager mAudioPlaybackManager;
     private final ConsoleAudioEngine mConsoleAudioEngine;
@@ -84,19 +84,19 @@ public class ConsoleAudioMixer implements Listener<AudioSegment>
     /**
      * Constructs an instance, registers for console layout and preference notifications, and applies the current
      * console mode setting.
-     * @param userPreferences for the playback device and duplicate call suppression preferences
+     * @param settings for the playback device and duplicate call suppression preferences
      * @param consoleLayoutManager for the console mode setting and layout change notifications
      * @param consoleCardResolver to resolve the console card for each call
      * @param audioPlaybackManager traditional playback engine, suspended while console mode is enabled
      */
-    public ConsoleAudioMixer(UserPreferences userPreferences, ConsoleLayoutManager consoleLayoutManager,
+    public ConsoleAudioMixer(Settings settings, ConsoleLayoutManager consoleLayoutManager,
                              ConsoleCardResolver consoleCardResolver, AudioPlaybackManager audioPlaybackManager)
     {
-        mUserPreferences = userPreferences;
+        mSettings = settings;
         mConsoleLayoutManager = consoleLayoutManager;
         mAudioPlaybackManager = audioPlaybackManager;
         mConsoleAudioEngine = new ConsoleAudioEngine(consoleCardResolver,
-            () -> mUserPreferences.getCallManagementPreference().isDuplicatePlaybackSuppressionEnabled());
+            () -> mSettings.getCallManagementSettings().isDuplicatePlaybackSuppressionEnabled());
         mConsoleAudioEngine.setLevelListener(this::levelsAvailable);
         mConsoleAudioEngine.setClearAudioAlertListener(cardId -> execute(() ->
             mClearAudioAlertBroadcaster.broadcast(cardId)));
@@ -223,15 +223,15 @@ public class ConsoleAudioMixer implements Listener<AudioSegment>
      * Guava event bus notification of preference changes, to follow playback device changes while active.
      */
     @Subscribe
-    public void preferenceUpdated(PreferenceType preferenceType)
+    public void settingsUpdated(SettingsType settingsType)
     {
-        if(preferenceType == PreferenceType.PLAYBACK)
+        if(settingsType == SettingsType.PLAYBACK)
         {
             execute(() -> {
                 if(mActive)
                 {
                     AudioPlaybackDeviceDescriptor device =
-                        mUserPreferences.getPlaybackPreference().getAudioPlaybackDevice();
+                        mSettings.getPlaybackSettings().getAudioPlaybackDevice();
 
                     if(device != null && (mAudioOutput == null ||
                         !device.equals(mAudioOutput.getAudioPlaybackDeviceDescriptor())))
@@ -304,7 +304,7 @@ public class ConsoleAudioMixer implements Listener<AudioSegment>
      */
     private void openOutput()
     {
-        AudioPlaybackDeviceDescriptor device = mUserPreferences.getPlaybackPreference().getAudioPlaybackDevice();
+        AudioPlaybackDeviceDescriptor device = mSettings.getPlaybackSettings().getAudioPlaybackDevice();
 
         if(device == null)
         {

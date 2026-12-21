@@ -20,7 +20,6 @@ package io.github.dsheirer.configuration.transfer;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
-import io.github.dsheirer.console.ConsoleLayoutManager;
 import io.github.dsheirer.source.tuner.configuration.TunerConfigurationState;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -38,7 +37,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * Writes a configuration bundle (zip) file from playlist files (and their console layout files), a tuner settings
+ * Writes a configuration bundle (zip) file from playlists (and their console layouts), a tuner settings
  * snapshot and exported application preferences.
  */
 public final class ConfigurationExporter
@@ -54,13 +53,13 @@ public final class ConfigurationExporter
      * so that a failed export doesn't leave a partial bundle file.
      *
      * @param bundlePath for the bundle (zip) file
-     * @param playlists to include (each with its console layout file when it exists)
+     * @param playlists to include (each with its console layout when it has one)
      * @param tunerState to include or null to exclude tuner settings
      * @param preferences to include (see PreferenceTransfer.exportPreferences()) or null to exclude preferences
      * @param applicationVersion of this application or null when not known
      * @param created timestamp for the manifest
      * @return summary of the exported content
-     * @throws IOException if a playlist file can't be read or the bundle can't be written
+     * @throws IOException if the bundle can't be written
      */
     public static ExportResult export(Path bundlePath, List<PlaylistSource> playlists, TunerConfigurationState tunerState,
                                       Map<String,Map<String,String>> preferences, String applicationVersion,
@@ -86,21 +85,15 @@ public final class ConfigurationExporter
 
                 for(PlaylistSource source: playlists)
                 {
-                    if(!Files.isRegularFile(source.path()))
-                    {
-                        throw new IOException("Playlist file not found: " + source.path());
-                    }
+                    String name = getUniqueName(ConfigurationBundle.sanitizePlaylistName(source.name() +
+                        ConfigurationBundle.PLAYLIST_EXTENSION), used);
+                    write(zip, ConfigurationBundle.getPlaylistEntryName(name), source.playlist());
 
-                    String name = getUniqueName(ConfigurationBundle.sanitizePlaylistName(
-                        source.path().getFileName().toString()), used);
-                    write(zip, ConfigurationBundle.getPlaylistEntryName(name), Files.readAllBytes(source.path()));
-
-                    Path layout = ConsoleLayoutManager.getSidecarPath(source.path());
-                    boolean hasLayout = layout != null && Files.isRegularFile(layout);
+                    boolean hasLayout = source.consoleLayout() != null;
 
                     if(hasLayout)
                     {
-                        write(zip, ConfigurationBundle.getConsoleLayoutEntryName(name), Files.readAllBytes(layout));
+                        write(zip, ConfigurationBundle.getConsoleLayoutEntryName(name), source.consoleLayout());
                         layouts++;
                     }
 
@@ -175,11 +168,13 @@ public final class ConfigurationExporter
     }
 
     /**
-     * Playlist file to export.
-     * @param path of the playlist file
+     * Playlist to export.
+     * @param name of the playlist
+     * @param playlist file content
+     * @param consoleLayout file content, or null when the playlist has no console layout
      * @param current indicates if this is the current playlist
      */
-    public record PlaylistSource(Path path, boolean current)
+    public record PlaylistSource(String name, byte[] playlist, byte[] consoleLayout, boolean current)
     {
     }
 
@@ -214,7 +209,7 @@ public final class ConfigurationExporter
             }
 
             sb.append("Tuner settings: ").append(tunerConfigurations < 0 ? "not included" :
-                tunerConfigurations + " tuner(s), " + disabledTuners + " disabled tuner(s)").append("\n");
+                tunerConfigurations + " tuner(s)").append("\n");
             sb.append("Application preferences: ").append(preferences < 0 ? "not included" :
                 preferences + " setting(s)").append("\n");
             return sb.toString();

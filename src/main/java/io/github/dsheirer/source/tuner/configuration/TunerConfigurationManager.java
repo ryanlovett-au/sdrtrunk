@@ -22,7 +22,7 @@ package io.github.dsheirer.source.tuner.configuration;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
-import io.github.dsheirer.preference.UserPreferences;
+import io.github.dsheirer.settings.Settings;
 import io.github.dsheirer.source.tuner.TunerFactory;
 import io.github.dsheirer.source.tuner.TunerType;
 import io.github.dsheirer.source.tuner.manager.DiscoveredTuner;
@@ -49,20 +49,21 @@ public class TunerConfigurationManager implements IDiscoveredTunerStatusListener
 {
     private static final Logger mLog = LoggerFactory.getLogger(TunerConfigurationManager.class);
     private static final String SETTINGS_FILE_NAME = "tuner_configuration.json";
-    private UserPreferences mUserPreferences;
+    private Settings mSettings;
     private List<DisabledTuner> mDisabledTunerList = new ArrayList<>();
     private List<TunerConfiguration> mTunerConfigurations = new ArrayList<>();
+    private List<TunerConfiguration> mImportedConfigurations = new ArrayList<>();
     private AtomicBoolean mSavePending = new AtomicBoolean();
     private Lock mLock = new ReentrantLock();
 
     /**
      * Constructs an instance and loads the save configuration state.
      *
-     * @param userPreferences to determine directories for accessing files
+     * @param settings to determine directories for accessing files
      */
-    public TunerConfigurationManager(UserPreferences userPreferences)
+    public TunerConfigurationManager(Settings settings)
     {
-        mUserPreferences = userPreferences;
+        mSettings = settings;
         load();
     }
 
@@ -83,6 +84,7 @@ public class TunerConfigurationManager implements IDiscoveredTunerStatusListener
                 TunerConfigurationState state = objectMapper.readValue(configPath.toFile(), TunerConfigurationState.class);
                 mDisabledTunerList.addAll(state.getDisabledTuners());
                 mTunerConfigurations.addAll(state.getTunerConfigurations());
+                mImportedConfigurations.addAll(state.getImportedConfigurations());
             }
             catch(IOException ioe)
             {
@@ -96,13 +98,13 @@ public class TunerConfigurationManager implements IDiscoveredTunerStatusListener
      */
     private Path getConfigurationFilePath()
     {
-        return mUserPreferences.getDirectoryPreference().getDirectoryConfiguration().resolve(SETTINGS_FILE_NAME);
+        return mSettings.getDirectorySettings().getDirectoryConfiguration().resolve(SETTINGS_FILE_NAME);
     }
 
     /**
-     * Saves the current tuner configuration state to disk.
+     * Snapshot of the current state (new lists that contain the current configuration instances).
      */
-    private void save()
+    private TunerConfigurationState getState()
     {
         TunerConfigurationState state = new TunerConfigurationState();
 
@@ -112,15 +114,33 @@ public class TunerConfigurationManager implements IDiscoveredTunerStatusListener
         {
             state.setDisabledTuners(new ArrayList<>(mDisabledTunerList));
             state.setTunerConfigurations(new ArrayList<>(mTunerConfigurations));
-        }
-        catch(Exception e)
-        {
-            mLog.error("Error", e);
+            state.setImportedConfigurations(mImportedConfigurations);
         }
         finally
         {
             mLock.unlock();
         }
+
+        return state;
+    }
+
+    /**
+     * Applies the tuner configurations of the state.
+     */
+    private void setTunerConfigurations(TunerConfigurationState state)
+    {
+        mTunerConfigurations.clear();
+        mTunerConfigurations.addAll(state.getTunerConfigurations());
+        mImportedConfigurations.clear();
+        mImportedConfigurations.addAll(state.getImportedConfigurations());
+    }
+
+    /**
+     * Saves the current tuner configuration state to disk.
+     */
+    private void save()
+    {
+        TunerConfigurationState state = getState();
 
         ObjectMapper objectMapper = new ObjectMapper();
         objectMapper.enable(SerializationFeature.INDENT_OUTPUT);
@@ -142,50 +162,28 @@ public class TunerConfigurationManager implements IDiscoveredTunerStatusListener
      */
     public TunerConfigurationState getTransferableState()
     {
-        TunerConfigurationState state = new TunerConfigurationState();
-
-        mLock.lock();
-
-        try
-        {
-            state.setDisabledTuners(new ArrayList<>(mDisabledTunerList));
-            state.setTunerConfigurations(new ArrayList<>(mTunerConfigurations));
-        }
-        finally
-        {
-            mLock.unlock();
-        }
-
-        return state.copyWithoutRecordingTuners();
+        return getState().copyWithoutRecordingTuners();
     }
 
     /**
-     * Imports tuner configurations and disabled tuners (for example from another computer): configurations replace
-     * the configuration that has the same tuner type and unique ID (serial number), other configurations are added,
-     * and disabled tuners are added to the disabled tuner list.  The state is saved immediately.
+     * Imports tuner configurations from another computer.  Tuners are identified by their USB bus and port, which are
+     * different on another computer, so each imported configuration is used by the next tuner of the same type that
+     * starts: when it is plugged in, or when the application starts.  The state is saved immediately.
      *
-     * Note: a tuner that is currently in use keeps its current settings until it is re-discovered (unplugged and
-     * plugged back in, or the application is restarted).
-     *
-     * @param imported state to merge
-     * @return merge counts
+     * @param imported state from the other computer
+     * @return count of the imported configurations
      */
-    public TunerConfigurationState.MergeResult importState(TunerConfigurationState imported)
+    public int importState(TunerConfigurationState imported)
     {
-        TunerConfigurationState.MergeResult result;
+        int count;
 
         mLock.lock();
 
         try
         {
-            TunerConfigurationState state = new TunerConfigurationState();
-            state.setDisabledTuners(new ArrayList<>(mDisabledTunerList));
-            state.setTunerConfigurations(new ArrayList<>(mTunerConfigurations));
-            result = state.merge(imported);
-            mDisabledTunerList.clear();
-            mDisabledTunerList.addAll(state.getDisabledTuners());
-            mTunerConfigurations.clear();
-            mTunerConfigurations.addAll(state.getTunerConfigurations());
+            TunerConfigurationState state = getState();
+            count = state.importConfigurations(imported);
+            setTunerConfigurations(state);
         }
         finally
         {
@@ -193,7 +191,35 @@ public class TunerConfigurationManager implements IDiscoveredTunerStatusListener
         }
 
         save();
-        return result;
+        return count;
+    }
+
+    /**
+     * Assigns an imported configuration of the same type, if there is one, to a tuner that is starting.
+     * @param tunerType of the tuner
+     * @param uniqueID of the tuner
+     */
+    void claimImported(TunerType tunerType, String uniqueID)
+    {
+        mLock.lock();
+
+        try
+        {
+            if(!mImportedConfigurations.isEmpty())
+            {
+                TunerConfigurationState state = getState();
+
+                if(state.claimImported(tunerType, uniqueID))
+                {
+                    setTunerConfigurations(state);
+                    mLog.info("Tuner [" + uniqueID + "] uses the imported " + tunerType + " tuner configuration");
+                }
+            }
+        }
+        finally
+        {
+            mLock.unlock();
+        }
     }
 
     /**
@@ -229,8 +255,10 @@ public class TunerConfigurationManager implements IDiscoveredTunerStatusListener
             {
                 TunerType tunerType = discoveredTuner.getTuner().getTunerType();
 
-                if(tunerType != TunerType.RECORDING)
+                //Recording and network tuners' getId() doesn't match the configuration's uniqueID scheme
+                if(tunerType != TunerType.RECORDING && tunerType != TunerType.RTL_TCP)
                 {
+                    claimImported(tunerType, discoveredTuner.getId());
                     TunerConfiguration tunerConfiguration = getTunerConfiguration(tunerType, discoveredTuner.getId());
 
                     if(tunerConfiguration != null)
@@ -254,7 +282,8 @@ public class TunerConfigurationManager implements IDiscoveredTunerStatusListener
         {
             TunerType tunerType = discoveredTuner.getTuner().getTunerType();
 
-            if(tunerType != TunerType.RECORDING)
+            //See note in tunerStatusUpdated()
+            if(tunerType != TunerType.RECORDING && tunerType != TunerType.RTL_TCP)
             {
                 TunerConfiguration tunerConfiguration = getTunerConfiguration(tunerType, discoveredTuner.getId());
 

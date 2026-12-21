@@ -18,12 +18,7 @@
  */
 package io.github.dsheirer.configuration.transfer;
 
-import io.github.dsheirer.preference.application.ApplicationPreference;
-import io.github.dsheirer.preference.directory.DirectoryPreference;
-import io.github.dsheirer.preference.playback.PlaybackPreference;
-import io.github.dsheirer.preference.radioreference.RadioReferencePreference;
-import io.github.dsheirer.preference.source.ChannelMultiFrequencyPreference;
-import io.github.dsheirer.preference.source.TunerPreference;
+import io.github.dsheirer.settings.Setting;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.prefs.Preferences;
@@ -39,6 +34,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class PreferenceTransferTest
 {
+    private static final String USER_NAME = Setting.RADIO_REFERENCE_USER_NAME.getKey();
+    private static final String PASSWORD = Setting.RADIO_REFERENCE_PASSWORD.getKey();
+    private static final String MAX_USAGE_RECORDINGS = Setting.DIRECTORY_MAX_USAGE_RECORDINGS.getKey();
+    private static final String MAX_USAGE_EVENT_LOGS = Setting.DIRECTORY_MAX_USAGE_EVENT_LOGS.getKey();
+
     /**
      * Creates an in-memory preferences root with whitelisted and machine-specific values.
      */
@@ -52,14 +52,14 @@ public class PreferenceTransferTest
         root.node("preference/identifier").put("talkgroup.format.APCO25", "DECIMAL");
         root.node("preference/source").put("channelizer.type", "POLYPHASE");
         root.node("preference/source").putLong("rotation.delay", 2000);
-        root.node("preference/radioreference").put(RadioReferencePreference.USER_NAME, "someone");
-        root.node("preference/radioreference").put(RadioReferencePreference.PASSWORD, "secret");
+        root.node("preference/radioreference").put(USER_NAME, "someone");
+        root.node("preference/radioreference").put(PASSWORD, "secret");
         root.node("preference/radioreference").putInt("preferred.state", 7);
         root.node("preference/directory").put("directory.application.root", "/Users/someone/SDRTrunk");
         root.node("preference/directory").put("directory.playlist", "/Users/someone/SDRTrunk/playlist");
-        root.node("preference/directory").putInt(DirectoryPreference.PREFERENCE_KEY_DIRECTORY_MAX_USAGE_RECORDINGS,
+        root.node("preference/directory").putInt(MAX_USAGE_RECORDINGS,
             500);
-        root.node("preference/directory").putInt(DirectoryPreference.PREFERENCE_KEY_DIRECTORY_MAX_USAGE_EVENT_LOGS,
+        root.node("preference/directory").putInt(MAX_USAGE_EVENT_LOGS,
             50);
         root.node("preference/decoder").put("path.jmbe.library.1.0.0", "/Users/someone/jmbe.jar");
         root.node("preference/calibration").putBoolean("vector.enabled", true);
@@ -73,13 +73,14 @@ public class PreferenceTransferTest
     }
 
     @Test
-    public void nodePathsAreDerivedFromPreferenceClasses()
+    public void nodePathsMatchTheSettings()
     {
-        assertEquals("preference/application", PreferenceTransfer.nodePath(ApplicationPreference.class));
-        assertEquals("preference/playback", PreferenceTransfer.nodePath(PlaybackPreference.class));
-        assertEquals(PreferenceTransfer.nodePath(TunerPreference.class),
-            PreferenceTransfer.nodePath(ChannelMultiFrequencyPreference.class),
-            "Tuner and multi-frequency channel preferences share a node");
+        assertEquals("preference/application", PreferenceTransfer.nodePath(Setting.APPLICATION_THEME));
+        assertEquals("preference/playback", PreferenceTransfer.nodePath(Setting.PLAYBACK_AUDIO_DEVICE_NAME));
+        //Node paths are part of the bundle format, so that bundles from earlier versions can be imported
+        assertEquals(java.util.Set.of("preference/application", "preference/playback", "preference/identifier",
+            "preference/duplicate", "preference/event", "preference/mp3", "preference/record", "preference/source",
+            "preference/radioreference", "preference/directory"), PreferenceTransfer.getNodePaths());
         assertTrue(PreferenceTransfer.getNodePaths().contains("preference/source"));
         assertFalse(PreferenceTransfer.getNodePaths().contains("preference/decoder"));
         assertFalse(PreferenceTransfer.getNodePaths().contains("preference/calibration"));
@@ -103,12 +104,12 @@ public class PreferenceTransferTest
         //RadioReference selections without the login
         Map<String,String> radioReference = exported.get("preference/radioreference");
         assertEquals("7", radioReference.get("preferred.state"));
-        assertFalse(radioReference.containsKey(RadioReferencePreference.USER_NAME));
-        assertFalse(radioReference.containsKey(RadioReferencePreference.PASSWORD));
+        assertFalse(radioReference.containsKey(USER_NAME));
+        assertFalse(radioReference.containsKey(PASSWORD));
 
         //Directory: only the maximum usage values, no paths
-        assertEquals(Map.of(DirectoryPreference.PREFERENCE_KEY_DIRECTORY_MAX_USAGE_RECORDINGS, "500",
-            DirectoryPreference.PREFERENCE_KEY_DIRECTORY_MAX_USAGE_EVENT_LOGS, "50"),
+        assertEquals(Map.of(MAX_USAGE_RECORDINGS, "500",
+            MAX_USAGE_EVENT_LOGS, "50"),
             exported.get("preference/directory"));
 
         //Machine-specific nodes are not exported
@@ -146,7 +147,7 @@ public class PreferenceTransferTest
         assertEquals(1.25, target.node("preference/application").getDouble("ui.gui.scale", 0), 0.0001);
         assertEquals(2, target.node("preference/playback").getInt("audio.playback.channel.count", 0));
         assertEquals(500, target.node("preference/directory")
-            .getInt(DirectoryPreference.PREFERENCE_KEY_DIRECTORY_MAX_USAGE_RECORDINGS, 0));
+            .getInt(MAX_USAGE_RECORDINGS, 0));
         assertEquals("30", target.node("preference/application").get("channel.auto.start.timeout", null),
             "Existing values that are not in the import are kept");
         assertEquals(PreferenceTransfer.exportPreferences(target).get("preference/playback"),
@@ -158,10 +159,10 @@ public class PreferenceTransferTest
     {
         Map<String,Map<String,String>> imported = new LinkedHashMap<>();
         imported.put("preference/application", Map.of("ui.theme", "LIGHT"));
-        imported.put("preference/radioreference", Map.of(RadioReferencePreference.USER_NAME, "someone",
-            RadioReferencePreference.PASSWORD, "secret", "preferred.country", "1"));
+        imported.put("preference/radioreference", Map.of(USER_NAME, "someone",
+            PASSWORD, "secret", "preferred.country", "1"));
         imported.put("preference/directory", Map.of("directory.playlist", "/elsewhere",
-            DirectoryPreference.PREFERENCE_KEY_DIRECTORY_MAX_USAGE_EVENT_LOGS, "75"));
+            MAX_USAGE_EVENT_LOGS, "75"));
         imported.put("preference/decoder", Map.of("path.jmbe.library.1.0.0", "/elsewhere/jmbe.jar"));
         imported.put("preference/calibration", Map.of("vector.enabled", "false"));
         imported.put("preference/playlist", Map.of("playlist.path", "/elsewhere/default.xml"));
@@ -174,17 +175,17 @@ public class PreferenceTransferTest
         assertEquals(3, result.imported());
         assertEquals("LIGHT", target.node("preference/application").get("ui.theme", null));
         assertEquals("1", target.node("preference/radioreference").get("preferred.country", null));
-        assertNull(target.node("preference/radioreference").get(RadioReferencePreference.USER_NAME, null));
-        assertNull(target.node("preference/radioreference").get(RadioReferencePreference.PASSWORD, null));
+        assertNull(target.node("preference/radioreference").get(USER_NAME, null));
+        assertNull(target.node("preference/radioreference").get(PASSWORD, null));
         assertEquals("75", target.node("preference/directory")
-            .get(DirectoryPreference.PREFERENCE_KEY_DIRECTORY_MAX_USAGE_EVENT_LOGS, null));
+            .get(MAX_USAGE_EVENT_LOGS, null));
         assertNull(target.node("preference/directory").get("directory.playlist", null));
         assertFalse(target.nodeExists("preference/decoder"));
         assertFalse(target.nodeExists("preference/calibration"));
         assertFalse(target.nodeExists("preference/playlist"));
         assertFalse(target.nodeExists("unknown"));
         assertTrue(result.ignored().contains("preference/decoder"));
-        assertTrue(result.ignored().contains("preference/radioreference:" + RadioReferencePreference.PASSWORD));
+        assertTrue(result.ignored().contains("preference/radioreference:" + PASSWORD));
         assertTrue(result.ignored().contains("preference/directory:directory.playlist"));
     }
 }

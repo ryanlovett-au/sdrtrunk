@@ -31,12 +31,12 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Tests for tuner settings export (snapshot without recording tuners), serialization and import (merge).
+ * Tests for tuner settings export (snapshot without recording tuners), serialization and import.
  */
 public class TunerConfigurationTransferTest
 {
@@ -89,45 +89,74 @@ public class TunerConfigurationTransferTest
         assertEquals(new DisabledTuner(TunerClass.RTL2832, "00000001"), read.getDisabledTuners().getFirst());
     }
 
-    @Test
-    public void mergeReplacesMatchingAndAddsNew()
+    /**
+     * State with one imported Airspy configuration, from a USB port that this computer doesn't have.
+     */
+    private static TunerConfigurationState importAirspy(TunerConfigurationState state)
     {
-        TunerConfigurationState existing = new TunerConfigurationState();
-        AirspyTunerConfiguration other = airspy("OTHER", 10_000_000, 0.0);
-        existing.getTunerConfigurations().add(airspy("a1b2", 10_000_000, 0.0));
-        existing.getTunerConfigurations().add(other);
-        RecordingTunerConfiguration localRecording = new RecordingTunerConfiguration("recording-1");
-        existing.getTunerConfigurations().add(localRecording);
-        existing.getDisabledTuners().add(new DisabledTuner(TunerClass.RTL2832, "0001"));
-
         TunerConfigurationState imported = new TunerConfigurationState();
-        AirspyTunerConfiguration replacement = airspy("A1B2", 6_000_000, 3.0);
-        AirspyTunerConfiguration added = airspy("NEW", 3_000_000, 1.0);
-        imported.getTunerConfigurations().add(replacement);
-        imported.getTunerConfigurations().add(added);
+        imported.getTunerConfigurations().add(airspy("Airspy USB Bus:33 Port:1", 6_000_000, -0.3));
         imported.getTunerConfigurations().add(new RecordingTunerConfiguration("recording-2"));
-        imported.getDisabledTuners().add(new DisabledTuner(TunerClass.RTL2832, "0001"));
-        imported.getDisabledTuners().add(new DisabledTuner(TunerClass.HACKRF, "HK1"));
-        imported.getDisabledTuners().add(new DisabledTuner(TunerClass.RECORDING_TUNER, "recording-2"));
-
-        TunerConfigurationState.MergeResult result = existing.merge(imported);
-
-        assertEquals(new TunerConfigurationState.MergeResult(1, 1, 1), result);
-        assertEquals(4, existing.getTunerConfigurations().size());
-        assertSame(replacement, existing.getTunerConfigurations().get(0), "Matching serial (case-insensitive) is " +
-            "replaced in place");
-        assertSame(other, existing.getTunerConfigurations().get(1));
-        assertSame(localRecording, existing.getTunerConfigurations().get(2), "Local recording tuners are kept");
-        assertSame(added, existing.getTunerConfigurations().get(3));
-        assertEquals(List.of(new DisabledTuner(TunerClass.RTL2832, "0001"), new DisabledTuner(TunerClass.HACKRF,
-            "HK1")), existing.getDisabledTuners());
+        imported.getDisabledTuners().add(new DisabledTuner(TunerClass.RTL2832, "RTL-2832 USB Bus:1 Port:1"));
+        assertEquals(1, state.importConfigurations(imported), "Recording tuners are not imported");
+        assertTrue(state.getDisabledTuners().isEmpty(), "Disabled tuners refer to ports of the other computer");
+        return state;
     }
 
     @Test
-    public void mergeNullIsNoOp()
+    public void importedConfigurationIsUsedOnAnotherUsbPort() throws Exception
     {
-        TunerConfigurationState existing = new TunerConfigurationState();
-        assertEquals(new TunerConfigurationState.MergeResult(0, 0, 0), existing.merge(null));
-        assertTrue(existing.getTunerConfigurations().isEmpty());
+        TunerConfigurationState state = importAirspy(new TunerConfigurationState());
+
+        //The imported configuration waits for a tuner across a restart
+        byte[] json = new ObjectMapper().writeValueAsBytes(state);
+        state = new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+            .readValue(json, TunerConfigurationState.class);
+        assertTrue(state.getTunerConfigurations().isEmpty());
+
+        assertFalse(state.claimImported(TunerType.HACKRF_ONE, "HackRF USB Bus:2 Port:4"), "Another tuner type");
+        assertTrue(state.claimImported(TunerType.AIRSPY_R820T, "Airspy USB Bus:2 Port:4"));
+
+        AirspyTunerConfiguration claimed = (AirspyTunerConfiguration)state.getTunerConfigurations().getFirst();
+        assertEquals("Airspy USB Bus:2 Port:4", claimed.getUniqueID());
+        assertEquals(6_000_000, claimed.getSampleRate());
+        assertEquals(-0.3, claimed.getFrequencyCorrection());
+
+        //Used once: a second tuner of the same type has its own settings
+        assertFalse(state.claimImported(TunerType.AIRSPY_R820T, "Airspy USB Bus:2 Port:5"));
+    }
+
+    @Test
+    public void importedConfigurationReplacesTheTunersDefaultConfiguration()
+    {
+        TunerConfigurationState state = new TunerConfigurationState();
+        state.getTunerConfigurations().add(airspy("Airspy USB Bus:2 Port:4", 10_000_000, 0.0));
+        importAirspy(state);
+
+        assertTrue(state.claimImported(TunerType.AIRSPY_R820T, "Airspy USB Bus:2 Port:4"));
+        assertEquals(1, state.getTunerConfigurations().size());
+        assertEquals(-0.3, state.getTunerConfigurations().getFirst().getFrequencyCorrection());
+    }
+
+    @Test
+    public void importedConfigurationPrefersTheSameUsbPort()
+    {
+        TunerConfigurationState imported = new TunerConfigurationState();
+        imported.getTunerConfigurations().add(airspy("Airspy USB Bus:1 Port:1", 10_000_000, 1.0));
+        imported.getTunerConfigurations().add(airspy("Airspy USB Bus:1 Port:2", 10_000_000, 2.0));
+        TunerConfigurationState state = new TunerConfigurationState();
+        assertEquals(2, state.importConfigurations(imported));
+        assertEquals(2, state.copyWithoutRecordingTuners().getTunerConfigurations().size(), "Unused imports are exported");
+
+        assertTrue(state.claimImported(TunerType.AIRSPY_R820T, "Airspy USB Bus:1 Port:2"));
+        assertEquals(2.0, state.getTunerConfigurations().getFirst().getFrequencyCorrection());
+    }
+
+    @Test
+    public void importNullIsNoOp()
+    {
+        TunerConfigurationState state = new TunerConfigurationState();
+        assertEquals(0, state.importConfigurations(null));
+        assertTrue(state.getTunerConfigurations().isEmpty());
     }
 }

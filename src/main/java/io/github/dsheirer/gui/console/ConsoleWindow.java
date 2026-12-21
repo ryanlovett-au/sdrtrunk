@@ -38,22 +38,24 @@ import io.github.dsheirer.controller.channel.ChannelModel;
 import io.github.dsheirer.controller.channel.ChannelProcessingManager;
 import io.github.dsheirer.eventbus.MyEventBus;
 import io.github.dsheirer.gui.ApplicationWindowRegistry;
-import io.github.dsheirer.gui.DirectoryOpener;
 import io.github.dsheirer.gui.configuration.ExportConfigurationRequest;
 import io.github.dsheirer.gui.configuration.ImportConfigurationRequest;
 import io.github.dsheirer.gui.icon.ViewIconManagerRequest;
 import io.github.dsheirer.gui.playlist.ViewPlaylistRequest;
 import io.github.dsheirer.gui.playlist.alias.sheet.ViewAliasSheetRequest;
-import io.github.dsheirer.gui.preference.ViewUserPreferenceEditorRequest;
+import io.github.dsheirer.gui.settings.ViewSettingsEditorRequest;
 import io.github.dsheirer.gui.theme.ThemeManager;
 import io.github.dsheirer.gui.viewer.ViewRecordingViewerRequest;
 import io.github.dsheirer.playlist.PlaylistManager;
-import io.github.dsheirer.preference.PreferenceType;
-import io.github.dsheirer.preference.UserPreferences;
+import io.github.dsheirer.settings.Setting;
+import io.github.dsheirer.settings.Settings;
+import io.github.dsheirer.settings.SettingsType;
+import io.github.dsheirer.util.DesktopLauncher;
+import io.github.dsheirer.util.ThreadPool;
 import io.github.dsheirer.sample.Listener;
-import java.awt.EventQueue;
 import java.io.File;
 import java.net.URL;
+import java.nio.file.Path;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -109,9 +111,8 @@ import org.slf4j.LoggerFactory;
  * cards arranged in groups, a control channel strip, and an activity log.
  *
  * Menu bar: File (traditional view, exit), View (the application's other windows and data folders, in the same order
- * and with the same icons as the main window's View menu) and Console (layout editing and console settings).  The menu
- * bar is part of the window (not the macOS system menu bar), like the main window's Swing menu bar, and is styled from
- * the active Swing (FlatLaf) theme (see ConsoleMenuTheme), updated when the theme changes.
+ * and with the same icons as the main window's menus) and Console (layout editing and console settings).  Like the main
+ * window's menu bar, it is the system menu bar on macOS and part of the window on other platforms.
  *
  * Palette: the console uses a light or dark palette (ConsoleCardColors.Palette and the looked-up colours in console.css)
  * following the sdrtrunk theme: the dark palette when the theme selected in the application preferences is dark
@@ -148,7 +149,6 @@ import org.slf4j.LoggerFactory;
 public class ConsoleWindow implements ApplicationWindowRegistry.IKeepAliveWindow
 {
     private final static Logger mLog = LoggerFactory.getLogger(ConsoleWindow.class);
-    public static final String STAGE_MONITOR_KEY = "console";
     private static final String TITLE = "sdrtrunk - Radio Console";
     private static final String STYLESHEET = "console.css";
     private static final Duration REFRESH_INTERVAL = Duration.millis(100);
@@ -173,7 +173,7 @@ public class ConsoleWindow implements ApplicationWindowRegistry.IKeepAliveWindow
     private final ApplicationWindowRegistry mApplicationWindowRegistry;
     private final ConsoleActivityRouter mActivityRouter;
     private final ControlChannelMonitor mControlChannelMonitor;
-    private final UserPreferences mUserPreferences;
+    private final Settings mSettings;
     private final Listener<ConsoleLayoutEvent> mLayoutListener = this::layoutChanged;
     private final ThemeListener mThemeListener = new ThemeListener();
     private final ListChangeListener<Alias> mAliasListener = change -> mAliasesChanged = true;
@@ -187,7 +187,6 @@ public class ConsoleWindow implements ApplicationWindowRegistry.IKeepAliveWindow
     private ConsoleActivitySnapshot mSnapshot;
     private volatile boolean mShowing;
     private String mStylesheet;
-    private String mMenuStylesheet;
     private Stage mStage;
     private VBox mRoot;
     private ConsoleCardColors.Palette mPalette = ConsoleCardColors.Palette.LIGHT;
@@ -221,16 +220,16 @@ public class ConsoleWindow implements ApplicationWindowRegistry.IKeepAliveWindow
     /**
      * Constructs an instance.  The stage is created when the window is first shown.
      * @param playlistManager for the console layout, alias model and channels
-     * @param userPreferences for window size and position
+     * @param settings for window size and position
      * @param applicationWindowRegistry for the keep-alive window lifecycle and to show the main window
      * @param activityRouter providing the console card activity
      */
-    public ConsoleWindow(PlaylistManager playlistManager, UserPreferences userPreferences,
+    public ConsoleWindow(PlaylistManager playlistManager, Settings settings,
                          ApplicationWindowRegistry applicationWindowRegistry, ConsoleActivityRouter activityRouter)
     {
         this(playlistManager.getConsoleLayoutManager(), playlistManager.getConsoleCardResolver(),
             playlistManager.getAliasModel(), playlistManager.getChannelModel(),
-            playlistManager.getChannelProcessingManager(), userPreferences, applicationWindowRegistry, activityRouter);
+            playlistManager.getChannelProcessingManager(), settings, applicationWindowRegistry, activityRouter);
     }
 
     /**
@@ -240,20 +239,20 @@ public class ConsoleWindow implements ApplicationWindowRegistry.IKeepAliveWindow
      * @param aliasModel for the card aliases
      * @param channelModel for the control channels
      * @param channelProcessingManager for the control channel state
-     * @param userPreferences for window size and position, data folders and the theme, or null to use defaults (the
+     * @param settings for window size and position, data folders and the theme, or null to use defaults (the
      * light palette, and the window size and position are not stored)
      * @param applicationWindowRegistry for the keep-alive window lifecycle and to show the main window
      * @param activityRouter providing the console card activity
      */
     ConsoleWindow(ConsoleLayoutManager layoutManager, ConsoleCardResolver consoleCardResolver, AliasModel aliasModel,
                   ChannelModel channelModel, ChannelProcessingManager channelProcessingManager,
-                  UserPreferences userPreferences, ApplicationWindowRegistry applicationWindowRegistry,
+                  Settings settings, ApplicationWindowRegistry applicationWindowRegistry,
                   ConsoleActivityRouter activityRouter)
     {
         mLayoutManager = layoutManager;
         mConsoleCardResolver = consoleCardResolver;
         mAliasModel = aliasModel;
-        mUserPreferences = userPreferences;
+        mSettings = settings;
         mApplicationWindowRegistry = applicationWindowRegistry;
         mActivityRouter = activityRouter;
         mControlChannelMonitor = new ControlChannelMonitor(channelModel, channelProcessingManager);
@@ -341,8 +340,8 @@ public class ConsoleWindow implements ApplicationWindowRegistry.IKeepAliveWindow
      */
     private ConsoleCardColors.Palette getThemePalette()
     {
-        return ConsoleCardColors.Palette.of(mUserPreferences != null &&
-            mUserPreferences.getApplicationPreference().getTheme().isDark());
+        return ConsoleCardColors.Palette.of(mSettings != null &&
+            mSettings.getApplicationSettings().getTheme().isDark());
     }
 
     /**
@@ -443,9 +442,9 @@ public class ConsoleWindow implements ApplicationWindowRegistry.IKeepAliveWindow
         mStage.setMinWidth(420);
         mStage.setMinHeight(360);
 
-        if(mUserPreferences != null)
+        if(mSettings != null)
         {
-            mUserPreferences.getJavaFxPreferences().monitor(mStage, STAGE_MONITOR_KEY);
+            mSettings.getJavaFxSettings().monitor(mStage, Setting.Window.CONSOLE);
         }
 
         mRefreshTimeline = new Timeline(new KeyFrame(REFRESH_INTERVAL, event -> refresh()));
@@ -461,13 +460,12 @@ public class ConsoleWindow implements ApplicationWindowRegistry.IKeepAliveWindow
         });
         mStage.setOnCloseRequest(event -> {
             mShowing = false;
-            EventQueue.invokeLater(() -> mApplicationWindowRegistry.keepAliveWindowClosed(this));
+            mApplicationWindowRegistry.keepAliveWindowClosed(this);
         });
 
         mApplicationWindowRegistry.registerKeepAliveWindow(this);
         mLayoutManager.addListener(mLayoutListener);
         MyEventBus.getGlobalEventBus().register(mThemeListener);
-        updateMenuTheme();
         mAliasModel.aliasList().addListener(mAliasListener);
         rebuild(true);
     }
@@ -479,9 +477,9 @@ public class ConsoleWindow implements ApplicationWindowRegistry.IKeepAliveWindow
     {
         //File
         MenuItem traditionalItem = new MenuItem("_Traditional view");
-        traditionalItem.setOnAction(event -> EventQueue.invokeLater(mApplicationWindowRegistry::showMainWindow));
+        traditionalItem.setOnAction(event -> mApplicationWindowRegistry.showMainWindow());
         MenuItem exitItem = new MenuItem("E_xit");
-        exitItem.setOnAction(event -> EventQueue.invokeLater(mApplicationWindowRegistry::exitApplication));
+        exitItem.setOnAction(event -> mApplicationWindowRegistry.exitApplication());
         Menu fileMenu = new Menu("_File", null, traditionalItem, new SeparatorMenuItem(),
             requestItem("Export Configuration…", FontAwesome.UPLOAD, ExportConfigurationRequest::new),
             requestItem("Import Configuration…", FontAwesome.DOWNLOAD, ImportConfigurationRequest::new),
@@ -493,17 +491,17 @@ public class ConsoleWindow implements ApplicationWindowRegistry.IKeepAliveWindow
             requestItem("Playlist Editor", FontAwesome.PLAY_CIRCLE_O, ViewPlaylistRequest::new),
             requestItem("Alias Sheet", FontAwesome.TABLE, ViewAliasSheetRequest::new),
             new SeparatorMenuItem(),
-            directoryItem("Application Log Files", () -> mUserPreferences.getDirectoryPreference()
-                .getDirectoryApplicationLog().toFile()),
-            directoryItem("Audio Recordings", () -> mUserPreferences.getDirectoryPreference()
-                .getDirectoryRecording().toFile()),
-            directoryItem("Channel Event Log Files", () -> mUserPreferences.getDirectoryPreference()
-                .getDirectoryEventLog().toFile()),
+            directoryItem("Application Log Files", () -> mSettings.getDirectorySettings()
+                .getDirectoryApplicationLog()),
+            directoryItem("Audio Recordings", () -> mSettings.getDirectorySettings()
+                .getDirectoryRecording()),
+            directoryItem("Channel Event Log Files", () -> mSettings.getDirectorySettings()
+                .getDirectoryEventLog()),
             requestItem("Icon Manager", FontAwesome.PICTURE_O, ViewIconManagerRequest::new),
             requestItem("Message Recording Viewer (.bits)", FontAwesome.BRAILLE, ViewRecordingViewerRequest::new),
-            directoryItem("Screen Captures", () -> mUserPreferences.getDirectoryPreference()
-                .getDirectoryScreenCapture().toFile()),
-            requestItem("User Preferences", FontAwesome.COG, ViewUserPreferenceEditorRequest::new));
+            directoryItem("Screen Captures", () -> mSettings.getDirectorySettings()
+                .getDirectoryScreenCapture()),
+            requestItem("Settings...", FontAwesome.COG, ViewSettingsEditorRequest::new));
 
         //Console
         mEditMenuItem = new CheckMenuItem("_Edit layout");
@@ -550,7 +548,7 @@ public class ConsoleWindow implements ApplicationWindowRegistry.IKeepAliveWindow
 
         MenuBar menuBar = new MenuBar(fileMenu, viewMenu, consoleMenu);
         menuBar.getStyleClass().add("console-menu-bar");
-        menuBar.setUseSystemMenuBar(false);
+        menuBar.setUseSystemMenuBar(true);
         return menuBar;
     }
 
@@ -565,64 +563,36 @@ public class ConsoleWindow implements ApplicationWindowRegistry.IKeepAliveWindow
     }
 
     /**
-     * Creates a menu item icon: a FontAwesome glyph (as used by the main window's Swing menus) that is coloured like
-     * the menu item text by the menu theme stylesheet.
+     * Creates a menu item icon: a FontAwesome glyph with the same size and style class as the main window's menu
+     * icons.
      */
     private static IconNode createMenuIcon(FontAwesome icon)
     {
         IconNode iconNode = new IconNode(icon);
-        iconNode.setIconSize(ConsoleMenuTheme.ICON_SIZE);
-        iconNode.getStyleClass().add(ConsoleMenuTheme.ICON_STYLE_CLASS);
+        iconNode.setIconSize(12);
+        iconNode.getStyleClass().add("main-menu-icon");
         return iconNode;
     }
 
     /**
-     * Reads the menu theme from the Swing look and feel (on the Swing event dispatch thread) and applies it to the
-     * console menu bar (on the JavaFX application thread).
+     * Creates a menu item that opens a directory in the platform's file explorer and shows an error dialog with the
+     * directory location when the file explorer can't be launched.
      */
-    private void updateMenuTheme()
-    {
-        EventQueue.invokeLater(() -> {
-            ConsoleMenuTheme theme = ConsoleMenuTheme.fromUIManager();
-            Platform.runLater(() -> applyMenuTheme(theme));
-        });
-    }
-
-    /**
-     * Replaces the menu theme stylesheet of the console window's scene.
-     */
-    private void applyMenuTheme(ConsoleMenuTheme theme)
-    {
-        if(mStage == null || mStage.getScene() == null)
-        {
-            return;
-        }
-
-        String stylesheet = theme.toStylesheetUri(ConsoleFonts::getMatchingFamily);
-
-        if(mMenuStylesheet != null)
-        {
-            mStage.getScene().getStylesheets().remove(mMenuStylesheet);
-        }
-
-        mMenuStylesheet = stylesheet;
-        mStage.getScene().getStylesheets().add(stylesheet);
-    }
-
-    /**
-     * Creates a menu item that opens a directory in the platform's file explorer (on the Swing thread, as the main
-     * window does) and shows an error dialog with the directory location when the file explorer can't be launched.
-     */
-    private MenuItem directoryItem(String text, Supplier<File> directory)
+    private MenuItem directoryItem(String text, Supplier<Path> directory)
     {
         MenuItem item = new MenuItem(text, createMenuIcon(FontAwesome.FOLDER_OPEN_O));
         item.setOnAction(event -> {
-            File folder = directory.get();
-            EventQueue.invokeLater(() -> {
-                if(!DirectoryOpener.open(folder))
+            File folder = directory.get().toFile();
+            ThreadPool.CACHED.submit(() -> {
+                try
                 {
-                    Platform.runLater(() -> showError(DirectoryOpener.ERROR_TITLE,
-                        DirectoryOpener.getErrorMessage(folder)));
+                    DesktopLauncher.open(folder);
+                }
+                catch(Exception e)
+                {
+                    mLog.error("Couldn't open file explorer", e);
+                    Platform.runLater(() -> showError("Can't launch file explorer",
+                        "Can't launch the file explorer.  The files are located at:\n\n" + folder));
                 }
             });
         });
@@ -1657,18 +1627,16 @@ public class ConsoleWindow implements ApplicationWindowRegistry.IKeepAliveWindow
     }
 
     /**
-     * Guava event bus listener for application preference changes, which include theme changes: the menu theme is
-     * re-read after the theme manager has installed the new look and feel, and the console palette follows the theme's
-     * dark flag.
+     * Guava event bus listener for application preference changes, which include theme changes: the console
+     * palette follows the theme's dark flag.
      */
     public class ThemeListener
     {
         @Subscribe
-        public void preferenceUpdated(PreferenceType preferenceType)
+        public void settingsUpdated(SettingsType settingsType)
         {
-            if(preferenceType == PreferenceType.APPLICATION)
+            if(settingsType == SettingsType.APPLICATION)
             {
-                updateMenuTheme();
                 ConsoleCardColors.Palette palette = getThemePalette();
                 Platform.runLater(() -> setPalette(palette));
             }

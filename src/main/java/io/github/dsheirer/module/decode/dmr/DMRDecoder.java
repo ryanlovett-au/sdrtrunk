@@ -23,7 +23,6 @@ import io.github.dsheirer.alias.AliasList;
 import io.github.dsheirer.dsp.filter.FilterFactory;
 import io.github.dsheirer.dsp.filter.decimate.DecimationFilterFactory;
 import io.github.dsheirer.dsp.filter.decimate.IRealDecimationFilter;
-import io.github.dsheirer.dsp.filter.fir.FIRFilterSpecification;
 import io.github.dsheirer.dsp.filter.fir.real.IRealFilter;
 import io.github.dsheirer.dsp.filter.fir.real.RealFIRFilter;
 import io.github.dsheirer.dsp.fm.FmDemodulatorFactory;
@@ -40,22 +39,20 @@ import io.github.dsheirer.module.decode.dmr.message.data.lc.LCMessage;
 import io.github.dsheirer.module.decode.dmr.message.data.lc.full.FullLCMessage;
 import io.github.dsheirer.module.decode.dmr.message.data.lc.shorty.ShortLCMessage;
 import io.github.dsheirer.module.decode.dmr.message.data.terminator.Terminator;
-import io.github.dsheirer.module.decode.nxdn.NXDNFilterDesigner;
-import io.github.dsheirer.preference.UserPreferences;
+import io.github.dsheirer.settings.Settings;
 import io.github.dsheirer.sample.Listener;
 import io.github.dsheirer.sample.buffer.IByteBufferProvider;
 import io.github.dsheirer.sample.complex.ComplexSamples;
 import io.github.dsheirer.sample.complex.IComplexSamplesListener;
 import io.github.dsheirer.source.ISourceEventListener;
 import io.github.dsheirer.source.SourceEvent;
+import io.github.dsheirer.source.tuner.channel.ChannelSpecification;
 import io.github.dsheirer.source.wave.ComplexWaveSource;
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.text.DecimalFormat;
 import java.util.Iterator;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -88,13 +85,20 @@ public class DMRDecoder extends FeedbackDecoder implements IByteBufferProvider, 
     //DMR transmit filter is a root raised cosine with 0.2 roll-off, so the receive filter is a matched RRC filter.
     private static final double RECEIVE_FILTER_ALPHA = 0.2;
     private static final int RECEIVE_FILTER_SYMBOL_SPAN = 12;
-    private static final Map<Double,float[]> BASEBAND_FILTERS = new ConcurrentHashMap<>();
+    private static final double BASEBAND_FILTER_PASS_BAND = 5100.0; //Hertz
+    private static final double BASEBAND_FILTER_STOP_BAND = 6500.0; //Hertz
+    private static final double CHANNEL_FILTER_SAMPLE_RATE = 25000.0; //Hertz
     private IDemodulator mDemodulator;
     private final DMRMessageFramer mMessageFramer;
     private final DMRSymbolProcessor mSymbolProcessor;
     private final DMRMessageProcessor mMessageProcessor;
     private IRealFilter mBasebandFilterI;
     private IRealFilter mBasebandFilterQ;
+    /**
+     * The source has applied the baseband filter (getChannelFilter()) and there's no decimation, so the configured
+     * baseband filter isn't applied.  A null filter still means the decoder isn't configured.
+     */
+    private boolean mBasebandFilterSkipped;
     private IRealDecimationFilter mDecimationFilterI;
     private IRealDecimationFilter mDecimationFilterQ;
     private IRealFilter mReceiveFilter;
@@ -125,11 +129,45 @@ public class DMRDecoder extends FeedbackDecoder implements IByteBufferProvider, 
     }
 
     /**
+     * Channel filter that this decoder applies ahead of demodulation, for a source that can apply it instead.  At the
+     * filter's sample rate the decoder doesn't decimate.  The taps are designed at the sample rate as a float, as the
+     * decoder designs them.
+     */
+    public static ChannelSpecification.ChannelFilter getChannelFilter()
+    {
+        return new ChannelSpecification.ChannelFilter(CHANNEL_FILTER_SAMPLE_RATE, BASEBAND_FILTER_PASS_BAND,
+            BASEBAND_FILTER_STOP_BAND, sampleRate -> FilterFactory.getRemezLowPass((float)sampleRate,
+            BASEBAND_FILTER_PASS_BAND, BASEBAND_FILTER_STOP_BAND), DMRDecoder::isUndecimated);
+    }
+
+    /**
+     * Indicates if setSampleRate() accepts the sample rate and doesn't decimate it.
+     */
+    private static boolean isUndecimated(double sampleRate)
+    {
+        float samplesPerSymbol = (float)sampleRate / SYMBOL_RATE;
+        return samplesPerSymbol > 4.0f && samplesPerSymbol < 10.0;
+    }
+
+    /**
      * Sets the sample rate and configures internal decoder components.
      * @param sampleRate of the channel to decode
      */
     public void setSampleRate(double sampleRate)
     {
+        setSampleRate(sampleRate, false);
+    }
+
+    /**
+     * Sets the sample rate and configures internal decoder components.
+     * @param sampleRate of the channel to decode
+     * @param channelFiltered true if the source has already applied this decoder's channel filter
+     * (getChannelFilter()) at this sample rate, so that the baseband filter is skipped when there's no decimation.
+     */
+    public void setSampleRate(double sampleRate, boolean channelFiltered)
+    {
+        mBasebandFilterSkipped = false;
+
         float samplesPerSymbol = (float)sampleRate / SYMBOL_RATE;
 
         if(samplesPerSymbol <= 4.0f)
@@ -155,17 +193,16 @@ public class DMRDecoder extends FeedbackDecoder implements IByteBufferProvider, 
         setDecimatedSampleRate(decimatedSampleRate);
 
         //Receive filter: root raised cosine matched to the DMR transmit filter, normalized to unity gain at DC.
-        double[] receiveFilterTaps = NXDNFilterDesigner.designRootRaisedCosine(decimatedSampleRate, SYMBOL_RATE,
-                RECEIVE_FILTER_ALPHA, RECEIVE_FILTER_SYMBOL_SPAN);
-        float[] taps = new float[receiveFilterTaps.length];
-        for(int x = 0; x < receiveFilterTaps.length; x++)
-        {
-            taps[x] = (float)receiveFilterTaps[x];
-        }
-        mReceiveFilter = new RealFIRFilter(taps);
+        mReceiveFilter = new RealFIRFilter(FilterFactory.getRootRaisedCosineFilter(decimatedSampleRate, SYMBOL_RATE,
+                RECEIVE_FILTER_ALPHA, RECEIVE_FILTER_SYMBOL_SPAN));
 
-        mBasebandFilterI = FilterFactory.getRealFilter(getBasebandFilter(decimatedSampleRate));
-        mBasebandFilterQ = FilterFactory.getRealFilter(getBasebandFilter(decimatedSampleRate));
+        float[] basebandTaps = FilterFactory.getRemezLowPass(decimatedSampleRate, BASEBAND_FILTER_PASS_BAND,
+                BASEBAND_FILTER_STOP_BAND);
+        mBasebandFilterI = FilterFactory.getRealFilter(basebandTaps);
+        mBasebandFilterQ = FilterFactory.getRealFilter(basebandTaps);
+
+        //Skip the baseband filter when the source has applied it (getChannelFilter()) and there's no decimation
+        mBasebandFilterSkipped = channelFiltered && decimation == 1;
 
         mDemodulator = FmDemodulatorFactory.getFmDemodulator();
         mSymbolProcessor.setSamplesPerSymbol(samplesPerSymbol);
@@ -187,59 +224,17 @@ public class DMRDecoder extends FeedbackDecoder implements IByteBufferProvider, 
         float[] i = mDecimationFilterI.decimateReal(samples.i());
         float[] q = mDecimationFilterQ.decimateReal(samples.q());
 
-        i = mBasebandFilterI.filter(i);
-        q = mBasebandFilterQ.filter(q);
+        if(!mBasebandFilterSkipped)
+        {
+            i = mBasebandFilterI.filter(i);
+            q = mBasebandFilterQ.filter(q);
+        }
 
         float[] demodulated = mDemodulator.demodulate(i, q);
         demodulated = mReceiveFilter.filter(demodulated);
 
         //Process demodulated samples into symbols and apply message sync detection and framing.
         mSymbolProcessor.process(demodulated);
-    }
-
-    /**
-     * Constructs a baseband filter for this decoder using the current sample rate
-     */
-    private float[] getBasebandFilter(double sampleRate)
-    {
-        //Filter cache is shared across decoder instances that may be started from different threads
-        float[] cached = BASEBAND_FILTERS.get(sampleRate);
-
-        if(cached != null)
-        {
-            return cached;
-        }
-
-        FIRFilterSpecification specification = FIRFilterSpecification
-                .lowPassBuilder()
-                .sampleRate(sampleRate)
-                .passBandCutoff(5100)
-                .passBandAmplitude(1.0).passBandRipple(0.01) //.01
-                .stopBandAmplitude(0.0).stopBandStart(6500) //6500
-                .stopBandRipple(0.01).build();
-
-        float[] coefficients = null;
-
-        try
-        {
-            coefficients = FilterFactory.getTaps(specification);
-
-            if(coefficients != null)
-            {
-                BASEBAND_FILTERS.put(sampleRate, coefficients);
-            }
-        }
-        catch(Exception e) //FilterDesignException or runtime failures from the Remez designer
-        {
-            LOGGER.error("Error designing DMR baseband filter for sample rate [" + sampleRate + "]", e);
-        }
-
-        if(coefficients == null)
-        {
-            throw new IllegalStateException("Unable to design low pass filter for sample rate [" + sampleRate + "]");
-        }
-
-        return coefficients;
     }
 
     /**
@@ -306,11 +301,16 @@ public class DMRDecoder extends FeedbackDecoder implements IByteBufferProvider, 
             switch(sourceEvent.getEvent())
             {
                 case NOTIFICATION_FREQUENCY_CHANGE:
-                case NOTIFICATION_FREQUENCY_CORRECTION_CHANGE:
                     mSymbolProcessor.resetBalance();
                     break;
+                case NOTIFICATION_FREQUENCY_CORRECTION_CHANGE:
+                    //Tuner PPM changes are small (auto-PPM steps are <= 10 Hz) and the symbol processor balance tracks
+                    //the change.  Resetting drops the symbol processor synchronization, and the symbol timing tracking
+                    //with it, until the next sync detection, which costs messages on channels with long sync intervals
+                    //(ie P25 voice).
+                    break;
                 case NOTIFICATION_SAMPLE_RATE_CHANGE:
-                    setSampleRate(sourceEvent.getValue().doubleValue());
+                    setSampleRate(sourceEvent.getValue().doubleValue(), sourceEvent.isChannelFiltered());
                     break;
             }
         }
@@ -349,9 +349,9 @@ public class DMRDecoder extends FeedbackDecoder implements IByteBufferProvider, 
         DMRDecoder decoder = new DMRDecoder(new DecodeConfigDMR(), false);
         decoder.start();
 
-        UserPreferences userPreferences = new UserPreferences();
-        DMRAudioModule audio1 = new DMRAudioModule(userPreferences, new AliasList(""), DMRMessage.TIMESLOT_1);
-        DMRAudioModule audio2 = new DMRAudioModule(userPreferences, new AliasList(""), DMRMessage.TIMESLOT_2);
+        Settings settings = new Settings();
+        DMRAudioModule audio1 = new DMRAudioModule(settings, new AliasList(""), DMRMessage.TIMESLOT_1);
+        DMRAudioModule audio2 = new DMRAudioModule(settings, new AliasList(""), DMRMessage.TIMESLOT_2);
 
         decoder.setMessageListener(new Listener<>()
         {

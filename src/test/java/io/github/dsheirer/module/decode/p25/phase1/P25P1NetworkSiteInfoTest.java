@@ -21,6 +21,7 @@ package io.github.dsheirer.module.decode.p25.phase1;
 import io.github.dsheirer.bits.CorrectedBinaryMessage;
 import io.github.dsheirer.controller.channel.Channel;
 import io.github.dsheirer.message.SyncLossMessage;
+import io.github.dsheirer.module.decode.event.ActivitySummary;
 import io.github.dsheirer.module.decode.network.DecodeQualityTracker;
 import io.github.dsheirer.module.decode.network.NetworkSiteInfo;
 import io.github.dsheirer.module.decode.p25.identifier.channel.APCO25Channel;
@@ -230,8 +231,9 @@ public class P25P1NetworkSiteInfoTest
         assertEquals("2-7", monitor.getNetworkSiteInfo().getSiteIdLabel());
         assertEquals("1-3", previous.getSiteIdLabel());
 
-        String summary = monitor.getActivitySummary();
-        assertTrue(summary.contains("RFSS:"), "Expected the existing text summary to be unchanged");
+        ActivitySummary summary = new ActivitySummary("P25 Phase 1");
+        monitor.addActivitySummary(summary);
+        assertTrue(summary.toString().contains("RFSS"), "Expected the site details in the activity summary");
 
         monitor.reset();
         assertNull(monitor.getNetworkSiteInfo(), "Expected reset to clear the snapshot");

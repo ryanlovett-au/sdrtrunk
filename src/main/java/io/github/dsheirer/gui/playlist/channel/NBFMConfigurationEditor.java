@@ -19,6 +19,8 @@
 
 package io.github.dsheirer.gui.playlist.channel;
 
+import io.github.dsheirer.gui.control.AccessibilityUtil;
+import io.github.dsheirer.gui.control.AccessibleToggleSwitch;
 import io.github.dsheirer.gui.control.HexFormatter;
 import io.github.dsheirer.gui.control.IntegerFormatter;
 import io.github.dsheirer.gui.playlist.decoder.AuxDecoderConfigurationEditor;
@@ -36,8 +38,8 @@ import io.github.dsheirer.module.decode.nbfm.DeemphasisMode;
 import io.github.dsheirer.module.log.EventLogType;
 import io.github.dsheirer.module.log.config.EventLogConfiguration;
 import io.github.dsheirer.playlist.PlaylistManager;
-import io.github.dsheirer.preference.UserPreferences;
-import io.github.dsheirer.preference.identifier.IntegerFormat;
+import io.github.dsheirer.settings.Settings;
+import io.github.dsheirer.settings.identifier.IntegerFormat;
 import io.github.dsheirer.protocol.Protocol;
 import io.github.dsheirer.record.RecorderType;
 import io.github.dsheirer.record.config.RecordConfiguration;
@@ -70,6 +72,7 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
     private TextField mTalkgroupField;
     private ToggleSwitch mAudioFilterEnable;
     private ToggleSwitch mALCEnable;
+    private ToggleSwitch mCtcssFineResolutionEnable;
     private TextFormatter<Integer> mTalkgroupTextFormatter;
     private ToggleSwitch mBasebandRecordSwitch;
     private SegmentedButton mBandwidthButton;
@@ -90,12 +93,12 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
      * Constructs an instance
      * @param playlistManager for playlists
      * @param tunerManager for tuners
-     * @param userPreferences for preferences
+     * @param settings for preferences
      */
     public NBFMConfigurationEditor(PlaylistManager playlistManager, TunerManager tunerManager,
-                                   UserPreferences userPreferences, IFilterProcessor filterProcessor)
+                                   Settings settings, IFilterProcessor filterProcessor)
     {
-        super(playlistManager, tunerManager, userPreferences, filterProcessor);
+        super(playlistManager, tunerManager, settings, filterProcessor);
         getTitledPanesBox().getChildren().add(getSourcePane());
         getTitledPanesBox().getChildren().add(getDecoderPane());
         getTitledPanesBox().getChildren().add(getAuxDecoderPane());
@@ -135,6 +138,7 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
 
             // channel bandwidth
             Label bandwidthLabel = new Label("Channel Bandwidth");
+            AccessibilityUtil.labelGroup(bandwidthLabel, getBandwidthButton());
             GridPane.setHalignment(bandwidthLabel, HPos.RIGHT);
             GridPane.setConstraints(bandwidthLabel, 0, 0);
             gridPane.getChildren().add(bandwidthLabel);
@@ -144,6 +148,7 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
 
             //De-emphasis
             Label deemphasisLabel = new Label("De-emphasis");
+            deemphasisLabel.setLabelFor(getDeemphasisCombo());
             GridPane.setHalignment(deemphasisLabel, HPos.RIGHT);
             GridPane.setConstraints(deemphasisLabel, 0, 1);
             gridPane.getChildren().add(deemphasisLabel);
@@ -154,6 +159,7 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
             // Note: normally the label and its toggle switch are one cell.  They were split to make the next row
             //  look better. The label is manually created and placed here.  Might want to create a new grid pane instead.
             Label HPFLabel = new Label("High-pass Audio Filter (300 Hz)");
+            HPFLabel.setLabelFor(getAudioFilterEnable());
             GridPane.setHalignment(HPFLabel, HPos.RIGHT);
             GridPane.setConstraints(HPFLabel, 2, 1);
             gridPane.getChildren().add(HPFLabel);
@@ -172,6 +178,7 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
              */
             // talkgroup
             Label talkgroupLabel = new Label("Talkgroup To Assign");
+            talkgroupLabel.setLabelFor(getTalkgroupField());
             GridPane.setHalignment(talkgroupLabel, HPos.RIGHT);
             GridPane.setConstraints(talkgroupLabel, 0, 2);
             gridPane.getChildren().add(talkgroupLabel);
@@ -198,6 +205,7 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
                 modifiedProperty().set(true);
             });
             GridPane.setConstraints(mSquelchTypeCombo, 3, 2);
+            typeLabel.setLabelFor(mSquelchTypeCombo);
             gridPane.getChildren().add(mSquelchTypeCombo);
 
             // CTCSS code selector
@@ -210,6 +218,9 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
             mCtcssCodeCombo.valueProperty().addListener((obs, ov, nv) -> modifiedProperty().set(true));
             GridPane.setConstraints(mCtcssCodeCombo, 4, 2);
             gridPane.getChildren().add(mCtcssCodeCombo);
+
+            GridPane.setConstraints(getCtcssFineResolutionEnable(), 5, 2);
+            gridPane.getChildren().add(getCtcssFineResolutionEnable());
 
             // DCS code selector
             mDcsCodeCombo = new ComboBox<>();
@@ -259,14 +270,17 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
             case SquelchDecoderConfig.SquelchType.NONE:
                 mCtcssCodeCombo.setVisible(false);
                 mDcsCodeCombo.setVisible(false);
+                getCtcssFineResolutionEnable().setVisible(false);
                 break;
             case SquelchDecoderConfig.SquelchType.CTCSS:
                 mCtcssCodeCombo.setVisible(true);
                 mDcsCodeCombo.setVisible(false);
+                getCtcssFineResolutionEnable().setVisible(true);
                 break;
             case SquelchDecoderConfig.SquelchType.DCS:
                 mCtcssCodeCombo.setVisible(false);
                 mDcsCodeCombo.setVisible(true);
+                getCtcssFineResolutionEnable().setVisible(false);
                 break;
         }
     }
@@ -318,6 +332,7 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
             gridPane.getChildren().add(getBasebandRecordSwitch());
 
             Label recordBasebandLabel = new Label("Channel (Baseband I&Q)");
+            recordBasebandLabel.setLabelFor(getBasebandRecordSwitch());
             GridPane.setHalignment(recordBasebandLabel, HPos.LEFT);
             GridPane.setConstraints(recordBasebandLabel, 1, 0);
             gridPane.getChildren().add(recordBasebandLabel);
@@ -381,7 +396,7 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
             // removed label from toggle switch so that the label and the switch can be in different columns
             //  to make things look better on the next line. Perhaps make a new grid pane instead.
             //mAudioFilterEnable = new ToggleSwitch("High-Pass Audio Filter (300 Hz)");
-            mAudioFilterEnable = new ToggleSwitch("");
+            mAudioFilterEnable = new AccessibleToggleSwitch("");
             mAudioFilterEnable.setTooltip(new Tooltip("High-pass filter to remove DC offset and sub-audible signalling"));
             mAudioFilterEnable.selectedProperty().addListener((observable, oldValue, newValue) -> modifiedProperty().set(true));
         }
@@ -396,13 +411,29 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
     {
         if(mALCEnable == null)
         {
-            mALCEnable = new ToggleSwitch("Automatic Level Control");
+            mALCEnable = new AccessibleToggleSwitch("Automatic Level Control");
             mALCEnable.setTooltip(new Tooltip("Automatic Level Control (ALC). Tries to make the volume of each received transmission the same."));
             mALCEnable.selectedProperty().addListener((observable, oldValue, newValue) -> modifiedProperty().set(true));
         }
 
         return mALCEnable;
     }
+    private ToggleSwitch getCtcssFineResolutionEnable()
+    {
+        if(mCtcssFineResolutionEnable == null)
+        {
+            mCtcssFineResolutionEnable = new AccessibleToggleSwitch("Fine Tone Resolution");
+            mCtcssFineResolutionEnable.setTooltip(new Tooltip("Confirms the CTCSS tone against its neighbors over a " +
+                "longer window.  Use when the detected tone flips between adjacent tones (e.g. 91.5 / 94.8 / 97.4) " +
+                "and audio is choppy."));
+            mCtcssFineResolutionEnable.setVisible(false);
+            mCtcssFineResolutionEnable.selectedProperty()
+                .addListener((observable, oldValue, newValue) -> modifiedProperty().set(true));
+        }
+
+        return mCtcssFineResolutionEnable;
+    }
+
     private SegmentedButton getBandwidthButton()
     {
         if(mBandwidthButton == null)
@@ -477,7 +508,7 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
             mTalkgroupTextFormatter.valueProperty().removeListener(mTalkgroupValueChangeListener);
         }
 
-        IntegerFormat format = mUserPreferences.getTalkgroupFormatPreference().getTalkgroupFormat(Protocol.NBFM);
+        IntegerFormat format = mSettings.getTalkgroupFormatSettings().getTalkgroupFormat(Protocol.NBFM);
 
         if(format == null)
         {
@@ -518,7 +549,7 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
     {
         if(mBasebandRecordSwitch == null)
         {
-            mBasebandRecordSwitch = new ToggleSwitch();
+            mBasebandRecordSwitch = new AccessibleToggleSwitch();
             mBasebandRecordSwitch.setDisable(true);
             mBasebandRecordSwitch.setTextAlignment(TextAlignment.RIGHT);
             mBasebandRecordSwitch.selectedProperty()
@@ -549,6 +580,8 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
 
             getALCEnable().setDisable(false);
             getALCEnable().setSelected(decodeConfigNBFM.isAudioALC());
+            getCtcssFineResolutionEnable().setDisable(false);
+            getCtcssFineResolutionEnable().setSelected(decodeConfigNBFM.isCtcssFineResolution());
 
             getDeemphasisCombo().setValue(decodeConfigNBFM.getDeemphasis());
 
@@ -602,6 +635,8 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
             getAudioFilterEnable().setSelected(false);
             getALCEnable().setDisable(true);
             getALCEnable().setSelected(false);
+            getCtcssFineResolutionEnable().setDisable(true);
+            getCtcssFineResolutionEnable().setSelected(false);
 
             getDeemphasisCombo().setValue(DeemphasisMode.NONE);
             resetSquelchCodes();
@@ -641,6 +676,7 @@ public class NBFMConfigurationEditor extends ChannelConfigurationEditor
         config.setTalkgroup(talkgroup);
         config.setAudioFilter(getAudioFilterEnable().isSelected());
         config.setAudioALC(getALCEnable().isSelected());
+        config.setCtcssFineResolution(getCtcssFineResolutionEnable().isSelected());
 
         config.setDeemphasis(getDeemphasisCombo().getValue());
 

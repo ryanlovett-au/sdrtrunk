@@ -35,6 +35,7 @@ public class TunerConfigurationState
 {
     private List<DisabledTuner> mDisabledTuners = new ArrayList();
     private List<TunerConfiguration> mTunerConfigurations = new ArrayList<>();
+    private List<TunerConfiguration> mImportedConfigurations = new ArrayList<>();
 
     public TunerConfigurationState()
     {
@@ -73,8 +74,27 @@ public class TunerConfigurationState
     }
 
     /**
+     * Get list of tuner configurations that were imported from another computer and are not yet used by a tuner.  A
+     * configuration identifies its tuner by the USB bus and port on the other computer, so an imported configuration is
+     * used by the first tuner of the same type that starts (see claimImported()).
+     */
+    public List<TunerConfiguration> getImportedConfigurations()
+    {
+        return mImportedConfigurations;
+    }
+
+    /**
+     * Sets the list of imported tuner configurations that are not yet used by a tuner
+     */
+    public void setImportedConfigurations(List<TunerConfiguration> importedConfigurations)
+    {
+        mImportedConfigurations = new ArrayList<>(nonNull(importedConfigurations));
+    }
+
+    /**
      * Creates a copy of this state (new lists that contain the same configuration instances) without the recording
-     * tuner configurations and disabled recording tuners, which refer to recording files on this computer.
+     * tuner configurations and disabled recording tuners, which refer to recording files on this computer.  Imported
+     * configurations that are not yet used by a tuner are included as tuner configurations.
      * @return copy without recording tuners.
      */
     @JsonIgnore
@@ -90,6 +110,8 @@ public class TunerConfigurationState
             }
         }
 
+        copy.getTunerConfigurations().addAll(mImportedConfigurations);
+
         for(DisabledTuner disabledTuner: nonNull(mDisabledTuners))
         {
             if(isTransferable(disabledTuner))
@@ -102,65 +124,78 @@ public class TunerConfigurationState
     }
 
     /**
-     * Merges the (imported) state into this state: a tuner configuration replaces the configuration that has the same
-     * tuner type and unique ID (serial number), other configurations are added, and disabled tuners are added to the
-     * disabled tuner list when not already present.  Recording tuner configurations and disabled recording tuners are
-     * ignored, since they refer to recording files on the other computer.
+     * Adds the tuner configurations of the imported state to the imported configurations of this state, replacing any
+     * earlier imported configurations.  Recording tuner configurations are ignored, since they refer to recording
+     * files on the other computer.  Disabled tuners are ignored, since they are identified by the USB bus and port on
+     * the other computer, where this computer can have a different tuner.
      *
-     * @param imported state to merge into this state.
-     * @return counts of the replaced and added configurations and the added disabled tuners.
+     * @param imported state from the other computer
+     * @return count of the imported configurations
      */
     @JsonIgnore
-    public MergeResult merge(TunerConfigurationState imported)
+    public int importConfigurations(TunerConfigurationState imported)
     {
-        int replaced = 0;
-        int added = 0;
-        int disabledAdded = 0;
-
-        if(mTunerConfigurations == null)
-        {
-            mTunerConfigurations = new ArrayList<>();
-        }
-
-        if(mDisabledTuners == null)
-        {
-            mDisabledTuners = new ArrayList<>();
-        }
+        List<TunerConfiguration> configurations = new ArrayList<>();
 
         if(imported != null)
         {
             for(TunerConfiguration configuration: nonNull(imported.getTunerConfigurations()))
             {
-                if(!isTransferable(configuration))
+                if(isTransferable(configuration))
                 {
-                    continue;
-                }
-
-                int index = indexOf(configuration.getTunerType(), configuration.getUniqueID());
-
-                if(index >= 0)
-                {
-                    mTunerConfigurations.set(index, configuration);
-                    replaced++;
-                }
-                else
-                {
-                    mTunerConfigurations.add(configuration);
-                    added++;
-                }
-            }
-
-            for(DisabledTuner disabledTuner: nonNull(imported.getDisabledTuners()))
-            {
-                if(isTransferable(disabledTuner) && !mDisabledTuners.contains(disabledTuner))
-                {
-                    mDisabledTuners.add(disabledTuner);
-                    disabledAdded++;
+                    configurations.add(configuration);
                 }
             }
         }
 
-        return new MergeResult(replaced, added, disabledAdded);
+        if(!configurations.isEmpty())
+        {
+            mImportedConfigurations = configurations;
+        }
+
+        return configurations.size();
+    }
+
+    /**
+     * Assigns an imported configuration to the tuner, replacing the tuner's current configuration: the imported
+     * configuration with the same tuner type and unique ID, or else the first one with the same tuner type.
+     * @param tunerType of the tuner
+     * @param uniqueID of the tuner on this computer
+     * @return true if the tuner now has an imported configuration
+     */
+    @JsonIgnore
+    public boolean claimImported(TunerType tunerType, String uniqueID)
+    {
+        TunerConfiguration claimed = null;
+
+        for(TunerConfiguration configuration: mImportedConfigurations)
+        {
+            if(configuration.getTunerType() == tunerType && (claimed == null ||
+                configuration.getUniqueID().equalsIgnoreCase(uniqueID)))
+            {
+                claimed = configuration;
+            }
+        }
+
+        if(claimed == null)
+        {
+            return false;
+        }
+
+        mImportedConfigurations.remove(claimed);
+        claimed.setUniqueID(uniqueID);
+        int index = indexOf(tunerType, uniqueID);
+
+        if(index >= 0)
+        {
+            mTunerConfigurations.set(index, claimed);
+        }
+        else
+        {
+            mTunerConfigurations.add(claimed);
+        }
+
+        return true;
     }
 
     /**
@@ -206,15 +241,5 @@ public class TunerConfigurationState
     private static <T> List<T> nonNull(List<T> list)
     {
         return list != null ? list : List.of();
-    }
-
-    /**
-     * Result of merging an imported tuner configuration state.
-     * @param replaced count of tuner configurations that replaced an existing configuration
-     * @param added count of tuner configurations that were added
-     * @param disabledAdded count of disabled tuners that were added
-     */
-    public record MergeResult(int replaced, int added, int disabledAdded)
-    {
     }
 }

@@ -371,8 +371,10 @@
 
 /* ---------------------------------------------------------------- Menu bar */
 
-/* The menu bar and its menus are styled at runtime from the active Swing (FlatLaf) theme, so that they look like the
-   main window's menus (see ConsoleMenuTheme). */
+/* The menu bar and its menus use the application theme's palette, like the main window's menus. */
+.main-menu-icon {
+    -fx-fill: -fx-text-base-color;
+}
 
 /* ---------------------------------------------------------------- Header */
 

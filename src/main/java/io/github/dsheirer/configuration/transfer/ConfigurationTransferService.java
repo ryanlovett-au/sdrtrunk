@@ -18,10 +18,9 @@
  */
 package io.github.dsheirer.configuration.transfer;
 
-import io.github.dsheirer.console.ConsoleLayoutManager;
+import io.github.dsheirer.database.playlist.PlaylistRecord;
 import io.github.dsheirer.playlist.PlaylistManager;
-import io.github.dsheirer.preference.UserPreferences;
-import io.github.dsheirer.preference.playlist.PlaylistPreference;
+import io.github.dsheirer.playlist.PlaylistStore.PlaylistStoreException;
 import io.github.dsheirer.source.tuner.configuration.TunerConfigurationManager;
 import io.github.dsheirer.source.tuner.configuration.TunerConfigurationState;
 import java.io.IOException;
@@ -46,35 +45,31 @@ public class ConfigurationTransferService
     private static final Logger mLog = LoggerFactory.getLogger(ConfigurationTransferService.class);
 
     private final PlaylistManager mPlaylistManager;
-    private final UserPreferences mUserPreferences;
     private final TunerConfigurationManager mTunerConfigurationManager;
     private final Supplier<Preferences> mPreferencesRoot;
 
     /**
      * Constructs an instance that uses the user preferences store.
-     * @param playlistManager for the current playlist
-     * @param userPreferences for the playlist list and directories
+     * @param playlistManager for the playlists
      * @param tunerConfigurationManager for tuner settings
      */
-    public ConfigurationTransferService(PlaylistManager playlistManager, UserPreferences userPreferences,
+    public ConfigurationTransferService(PlaylistManager playlistManager,
                                         TunerConfigurationManager tunerConfigurationManager)
     {
-        this(playlistManager, userPreferences, tunerConfigurationManager, PreferenceTransfer::getUserPreferencesRoot);
+        this(playlistManager, tunerConfigurationManager, PreferenceTransfer::getUserPreferencesRoot);
     }
 
     /**
      * Constructs an instance
-     * @param playlistManager for the current playlist
-     * @param userPreferences for the playlist list and directories
+     * @param playlistManager for the playlists
      * @param tunerConfigurationManager for tuner settings
      * @param preferencesRoot supplies the sdrtrunk preferences root node
      */
-    public ConfigurationTransferService(PlaylistManager playlistManager, UserPreferences userPreferences,
+    public ConfigurationTransferService(PlaylistManager playlistManager,
                                         TunerConfigurationManager tunerConfigurationManager,
                                         Supplier<Preferences> preferencesRoot)
     {
         mPlaylistManager = playlistManager;
-        mUserPreferences = userPreferences;
         mTunerConfigurationManager = tunerConfigurationManager;
         mPreferencesRoot = preferencesRoot;
     }
@@ -89,32 +84,31 @@ public class ConfigurationTransferService
     }
 
     /**
-     * Playlists from the playlist list, with the current playlist first.
+     * Stored playlists, with the current playlist first.
+     * @throws PlaylistStoreException if the playlists can't be read
      */
-    public List<PlaylistInfo> getPlaylists()
+    public List<PlaylistInfo> getPlaylists() throws PlaylistStoreException
     {
-        PlaylistPreference playlistPreference = mUserPreferences.getPlaylistPreference();
-        Path current = playlistPreference.getPlaylist();
+        String current = mPlaylistManager.getActivePlaylistName();
         List<PlaylistInfo> playlists = new ArrayList<>();
 
-        for(Path path: playlistPreference.getPlaylistList())
+        for(PlaylistRecord playlist: mPlaylistManager.getPlaylists())
         {
-            boolean isCurrent = isSameFile(path, current);
-            Path layout = ConsoleLayoutManager.getSidecarPath(path);
-            PlaylistInfo info = new PlaylistInfo(path, isCurrent, Files.isRegularFile(path),
-                layout != null && Files.isRegularFile(layout));
-
-            if(isCurrent)
-            {
-                playlists.add(0, info);
-            }
-            else
-            {
-                playlists.add(info);
-            }
+            boolean isCurrent = playlist.name().equals(current);
+            playlists.add(isCurrent ? 0 : playlists.size(), new PlaylistInfo(playlist.name(), isCurrent,
+                Files.isRegularFile(mPlaylistManager.getConsoleLayoutPath(playlist.name()))));
         }
 
         return playlists;
+    }
+
+    /**
+     * File names of the bundle playlists that would replace a stored playlist.
+     * @throws PlaylistStoreException if the playlists can't be read
+     */
+    public List<String> getExistingPlaylists(Collection<String> fileNames) throws PlaylistStoreException
+    {
+        return PlaylistImporter.getExistingPlaylists(fileNames, mPlaylistManager);
     }
 
     /**
@@ -135,35 +129,36 @@ public class ConfigurationTransferService
     }
 
     /**
-     * Playlist directory that imported playlists are written to.
-     */
-    public Path getPlaylistDirectory()
-    {
-        return mUserPreferences.getDirectoryPreference().getDirectoryPlaylist();
-    }
-
-    /**
      * Exports the selected configuration to a bundle file.  Pending playlist and console layout changes are saved
      * first.
      *
      * @param bundlePath for the bundle (zip) file
-     * @param playlists to export
+     * @param playlists names of the playlists to export
      * @param tuners to include tuner settings
      * @param preferences to include application preferences
      * @return export result
      * @throws IOException if the bundle can't be written
      */
-    public ConfigurationExporter.ExportResult export(Path bundlePath, Collection<Path> playlists, boolean tuners,
+    public ConfigurationExporter.ExportResult export(Path bundlePath, Collection<String> playlists, boolean tuners,
                                                      boolean preferences) throws IOException
     {
-        mPlaylistManager.flushPendingSaves();
-
-        Path current = mUserPreferences.getPlaylistPreference().getPlaylist();
         List<ConfigurationExporter.PlaylistSource> sources = new ArrayList<>();
 
-        for(Path playlist: playlists)
+        try
         {
-            sources.add(new ConfigurationExporter.PlaylistSource(playlist, isSameFile(playlist, current)));
+            mPlaylistManager.flushPendingSaves();
+            String current = mPlaylistManager.getActivePlaylistName();
+
+            for(String name: playlists)
+            {
+                Path layout = mPlaylistManager.getConsoleLayoutPath(name);
+                sources.add(new ConfigurationExporter.PlaylistSource(name, mPlaylistManager.exportPlaylist(name),
+                    Files.isRegularFile(layout) ? Files.readAllBytes(layout) : null, name.equals(current)));
+            }
+        }
+        catch(PlaylistStoreException pse)
+        {
+            throw new IOException(pse.getMessage(), pse);
         }
 
         ConfigurationExporter.ExportResult result = ConfigurationExporter.export(bundlePath, sources,
@@ -176,12 +171,12 @@ public class ConfigurationTransferService
     /**
      * Imports the selected configuration from the bundle.
      *
-     * Playlists are written to the playlist directory and added to the playlist list; existing files are backed up
-     * and replaced.  When the current playlist is replaced, or the bundle's current playlist is imported, that
-     * playlist is (re)loaded as the active playlist without saving the previous in-memory playlist over it.
+     * A stored playlist with the same name as an imported playlist is kept under another name.  When the current
+     * playlist is replaced, or the bundle's current playlist is imported, that playlist is loaded as the active playlist
+     * (see PlaylistImporter).
      *
      * @param bundle to import
-     * @param playlists names of the playlists to import
+     * @param playlists file names of the bundle playlists to import
      * @param tuners to import tuner settings
      * @param preferences to import application preferences
      * @return import result
@@ -191,46 +186,14 @@ public class ConfigurationTransferService
                                      boolean preferences) throws IOException
     {
         PlaylistImporter.Result playlistResult = null;
-        Path activated = null;
-        Path directory = getPlaylistDirectory();
 
         if(!playlists.isEmpty())
         {
-            PlaylistPreference playlistPreference = mUserPreferences.getPlaylistPreference();
-            Path current = playlistPreference.getPlaylist();
-            String timestamp = PlaylistImporter.createTimestamp();
-            boolean replacesCurrent = false;
-
-            for(String name: playlists)
-            {
-                if(isSameFile(PlaylistImporter.getTargetPath(directory, name), current))
-                {
-                    replacesCurrent = true;
-                }
-            }
-
-            String bundleCurrent = bundle.getCurrentPlaylist();
-            Path active = bundleCurrent != null && playlists.contains(bundleCurrent) ?
-                PlaylistImporter.getTargetPath(directory, bundleCurrent) : null;
-
-            if(replacesCurrent || (active != null && !isSameFile(active, current)))
-            {
-                PlaylistImporter.Result[] holder = new PlaylistImporter.Result[1];
-                Path load = active != null ? active : current;
-                mPlaylistManager.replacePlaylistFiles(() -> holder[0] = PlaylistImporter.writePlaylists(bundle,
-                    playlists, directory, timestamp), load);
-                playlistResult = holder[0];
-                activated = load;
-            }
-            else
-            {
-                playlistResult = PlaylistImporter.writePlaylists(bundle, playlists, directory, timestamp);
-            }
-
-            playlistPreference.addToPlaylistList(playlistResult.written());
+            playlistResult = PlaylistImporter.importPlaylists(bundle, playlists, mPlaylistManager,
+                PlaylistImporter.createTimestamp());
         }
 
-        TunerConfigurationState.MergeResult tunerResult = null;
+        Integer tunerResult = null;
 
         if(tuners && bundle.hasTunerState())
         {
@@ -244,46 +207,29 @@ public class ConfigurationTransferService
             preferenceResult = PreferenceTransfer.importPreferences(mPreferencesRoot.get(), bundle.getPreferences());
         }
 
-        ImportResult result = new ImportResult(directory, playlistResult, activated, tunerResult, preferenceResult);
+        ImportResult result = new ImportResult(playlistResult, tunerResult, preferenceResult);
         mLog.info("Imported configuration - " + result.getSummary().replace('\n', ' '));
         return result;
     }
 
     /**
-     * Indicates if the paths refer to the same file.
-     */
-    private static boolean isSameFile(Path a, Path b)
-    {
-        if(a == null || b == null)
-        {
-            return false;
-        }
-
-        return a.toAbsolutePath().normalize().equals(b.toAbsolutePath().normalize());
-    }
-
-    /**
      * Playlist that can be exported
-     * @param path of the playlist file
+     * @param name of the playlist
      * @param current indicates if this is the current playlist
-     * @param exists indicates if the playlist file exists
      * @param consoleLayout indicates if the playlist has a console layout file
      */
-    public record PlaylistInfo(Path path, boolean current, boolean exists, boolean consoleLayout)
+    public record PlaylistInfo(String name, boolean current, boolean consoleLayout)
     {
     }
 
     /**
      * Import result
-     * @param playlistDirectory that playlists were imported into
      * @param playlists playlist import result or null when no playlists were imported
-     * @param activePlaylist playlist that was (re)loaded as the active playlist, or null when the active playlist
-     * didn't change
-     * @param tuners tuner settings import result or null when tuner settings were not imported
+     * @param tuners count of the imported tuner configurations or null when tuner settings were not imported
      * @param preferences preference import result or null when preferences were not imported
      */
-    public record ImportResult(Path playlistDirectory, PlaylistImporter.Result playlists, Path activePlaylist,
-                               TunerConfigurationState.MergeResult tuners, PreferenceTransfer.ImportResult preferences)
+    public record ImportResult(PlaylistImporter.Result playlists, Integer tuners,
+                               PreferenceTransfer.ImportResult preferences)
     {
         /**
          * Summary of the imported content for display to the user
@@ -294,13 +240,13 @@ public class ConfigurationTransferService
 
             if(playlists != null)
             {
-                sb.append("Playlists imported into ").append(playlistDirectory).append(":\n");
+                sb.append("Playlists imported:\n");
 
-                for(Path path: playlists.written())
+                for(String name: playlists.imported())
                 {
-                    sb.append("  ").append(path.getFileName());
+                    sb.append("  ").append(name);
 
-                    if(activePlaylist != null && path.equals(activePlaylist.toAbsolutePath().normalize()))
+                    if(name.equals(playlists.active()))
                     {
                         sb.append(" (now the active playlist)");
                     }
@@ -310,11 +256,11 @@ public class ConfigurationTransferService
 
                 if(!playlists.backups().isEmpty())
                 {
-                    sb.append("Backups of the replaced files:\n");
+                    sb.append("The replaced playlists are kept as:\n");
 
-                    for(Path path: playlists.backups())
+                    for(String name: playlists.backups())
                     {
-                        sb.append("  ").append(path.getFileName()).append("\n");
+                        sb.append("  ").append(name).append("\n");
                     }
                 }
             }
@@ -327,10 +273,9 @@ public class ConfigurationTransferService
 
             if(tuners != null)
             {
-                sb.append("Tuner settings: ").append(tuners.replaced()).append(" updated, ").append(tuners.added())
-                    .append(" added, ").append(tuners.disabledAdded()).append(" disabled tuner(s) added.\n")
-                    .append("A tuner that is plugged in now picks up its imported settings after you unplug and ")
-                    .append("replug it, or restart sdrtrunk.\n");
+                sb.append("Tuner settings: ").append(tuners).append(" tuner(s) imported.\n")
+                    .append("The next tuner of the same type that you plug in uses them.  If the tuner is plugged in ")
+                    .append("now, unplug and replug it, or restart sdrtrunk.\n");
             }
             else
             {

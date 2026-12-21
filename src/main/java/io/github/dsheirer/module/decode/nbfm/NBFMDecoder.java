@@ -22,11 +22,10 @@ import io.github.dsheirer.audio.squelch.SquelchState;
 import io.github.dsheirer.channel.state.DecoderStateEvent;
 import io.github.dsheirer.channel.state.IDecoderStateEventProvider;
 import io.github.dsheirer.channel.state.State;
+import io.github.dsheirer.dsp.filter.ChannelFilterDesigner;
 import io.github.dsheirer.dsp.filter.FilterFactory;
 import io.github.dsheirer.dsp.filter.decimate.DecimationFilterFactory;
 import io.github.dsheirer.dsp.filter.decimate.IRealDecimationFilter;
-import io.github.dsheirer.dsp.filter.design.FilterDesignException;
-import io.github.dsheirer.dsp.filter.fir.FIRFilterSpecification;
 import io.github.dsheirer.dsp.filter.fir.real.IRealFilter;
 import io.github.dsheirer.dsp.filter.resample.RealResampler;
 import io.github.dsheirer.dsp.fm.FmDemodulatorFactory;
@@ -34,7 +33,6 @@ import io.github.dsheirer.dsp.fm.IDemodulator;
 import io.github.dsheirer.dsp.squelch.INoiseSquelchController;
 import io.github.dsheirer.dsp.squelch.NoiseSquelch;
 import io.github.dsheirer.dsp.squelch.NoiseSquelchState;
-import io.github.dsheirer.dsp.window.WindowType;
 import io.github.dsheirer.module.decode.DecoderType;
 import io.github.dsheirer.module.decode.SquelchControlDecoder;
 import io.github.dsheirer.module.decode.squelch.SquelchCodeState;
@@ -51,6 +49,7 @@ import io.github.dsheirer.sample.complex.IComplexSamplesListener;
 import io.github.dsheirer.sample.real.IRealBufferProvider;
 import io.github.dsheirer.source.ISourceEventListener;
 import io.github.dsheirer.source.SourceEvent;
+import io.github.dsheirer.source.tuner.channel.ChannelSpecification;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -70,6 +69,11 @@ public class NBFMDecoder extends SquelchControlDecoder implements ISourceEventLi
     private final NoiseSquelch mNoiseSquelch;
     private IRealFilter mIBasebandFilter;
     private IRealFilter mQBasebandFilter;
+    /**
+     * The source has applied the channel filter (getChannelFilter()) and there's no decimation, so the configured
+     * channel filter isn't applied.  A null filter still means the decoder isn't configured.
+     */
+    private boolean mBasebandFilterSkipped;
     private IRealDecimationFilter mIDecimationFilter;
     private IRealDecimationFilter mQDecimationFilter;
     private Listener<float[]> mResampledBufferListener;
@@ -186,7 +190,7 @@ public class NBFMDecoder extends SquelchControlDecoder implements ISourceEventLi
                 // Create CTCSS detector if we have CTCSS codes to detect
                 if(!mConfiguredCTCSSCodes.isEmpty())
                 {
-                    mCTCSSDetector = new CTCSSDetector(mConfiguredCTCSSCodes);
+                    mCTCSSDetector = new CTCSSDetector(mConfiguredCTCSSCodes, config.isCtcssFineResolution());
                 }
 
                 // Create DCS detector if we have DCS codes to detect
@@ -340,8 +344,8 @@ public class NBFMDecoder extends SquelchControlDecoder implements ISourceEventLi
         float[] decimatedI = mIDecimationFilter.decimateReal(samples.i());
         float[] decimatedQ = mQDecimationFilter.decimateReal(samples.q());
 
-        float[] filteredI = mIBasebandFilter.filter(decimatedI);
-        float[] filteredQ = mQBasebandFilter.filter(decimatedQ);
+        float[] filteredI = mBasebandFilterSkipped ? decimatedI : mIBasebandFilter.filter(decimatedI);
+        float[] filteredQ = mBasebandFilterSkipped ? decimatedQ : mQBasebandFilter.filter(decimatedQ);
 
         float[] demodulated = mDemodulator.demodulate(filteredI, filteredQ);
         /**
@@ -423,11 +427,44 @@ public class NBFMDecoder extends SquelchControlDecoder implements ISourceEventLi
     }
 
     /**
+     * Channel filter that this decoder applies ahead of demodulation for the channel bandwidth (see
+     * ChannelFilterDesigner), for a source that can apply it instead.  At the filter's sample rate the decoder doesn't
+     * decimate.
+     * @param bandwidth of the channel in hertz
+     */
+    public static ChannelSpecification.ChannelFilter getChannelFilter(int bandwidth)
+    {
+        return new ChannelSpecification.ChannelFilter(bandwidth > 12500 ? 50000.0 : 25000.0, bandwidth * .4,
+            bandwidth * .5, sampleRate -> ChannelFilterDesigner.design(sampleRate, bandwidth),
+            sampleRate -> isUndecimated(sampleRate, bandwidth));
+    }
+
+    /**
+     * Indicates if setSampleRate() accepts the sample rate and doesn't decimate it, for the channel bandwidth.
+     */
+    private static boolean isUndecimated(double sampleRate, double channelBandwidth)
+    {
+        return sampleRate / 2 < channelBandwidth * 2 && sampleRate >= 2.0 * channelBandwidth;
+    }
+
+    /**
      * Updates the decoder to process complex sample buffers at the specified sample rate.
      * @param sampleRate of the incoming complex sample buffer stream.
      */
     private void setSampleRate(double sampleRate)
     {
+        setSampleRate(sampleRate, false);
+    }
+
+    /**
+     * Updates the decoder to process complex sample buffers at the specified sample rate.
+     * @param sampleRate of the incoming complex sample buffer stream.
+     * @param channelFiltered true if the source has already applied this decoder's channel filter
+     * (getChannelFilter()) at this sample rate, so that the channel filter is skipped when there's no decimation.
+     */
+    private void setSampleRate(double sampleRate, boolean channelFiltered)
+    {
+        mBasebandFilterSkipped = false;
         int decimationRate = 0;
         double decimatedSampleRate = sampleRate;
 
@@ -454,42 +491,16 @@ public class NBFMDecoder extends SquelchControlDecoder implements ISourceEventLi
             throw new IllegalStateException(getDecoderType().name() + " demodulator with channel bandwidth [" + mChannelBandwidth + "] requires a channel sample rate of [" + (2.0 * mChannelBandwidth + "] - sample rate of [" + decimatedSampleRate + "] is not supported"));
         }
 
-        mNoiseSquelch.setSampleRate(decimatedSampleRate);
+        float[] coefficients = ChannelFilterDesigner.design(decimatedSampleRate, mChannelBandwidth);
 
-        int passBandStop = (int) (mChannelBandwidth * .8);
-        int stopBandStart = (int) mChannelBandwidth;
-
-        float[] coefficients = null;
-
-        FIRFilterSpecification specification = FIRFilterSpecification.lowPassBuilder()
-                .sampleRate(decimatedSampleRate * 2)
-                .gridDensity(16)
-                .oddLength(true)
-                .passBandCutoff(passBandStop)
-                .passBandAmplitude(1.0)
-                .passBandRipple(0.01)
-                .stopBandStart(stopBandStart)
-                .stopBandAmplitude(0.0)
-                .stopBandRipple(0.005)
-                .build();
-
-        try
-        {
-            coefficients = FilterFactory.getTaps(specification);
-        }
-        catch(FilterDesignException fde)
-        {
-            mLog.error("Couldn't design demodulator remez filter for sample rate [" + sampleRate + "] pass frequency [" + passBandStop + "] and stop frequency [" + stopBandStart + "] - will proceed using sinc (low-pass) filter");
-        }
-
-        if(coefficients == null)
-        {
-            mLog.info("Unable to use remez filter designer for sample rate [" + decimatedSampleRate + "] pass band stop [" + passBandStop + "] and stop band start [" + stopBandStart + "] - will proceed using simple low pass filter design");
-            coefficients = FilterFactory.getLowPass(decimatedSampleRate, passBandStop, stopBandStart, 60, WindowType.HAMMING, true);
-        }
+        mNoiseSquelch.setSampleRate(decimatedSampleRate, coefficients);
 
         mIBasebandFilter = FilterFactory.getRealFilter(coefficients);
         mQBasebandFilter = FilterFactory.getRealFilter(coefficients);
+
+        //Skip the channel filter when the source has applied it (getChannelFilter()) and there's no decimation.  The
+        //noise squelch is normalized to the decoder's own channel filter, which a source's channel filter matches.
+        mBasebandFilterSkipped = channelFiltered && decimationRate == 0;
 
         mResampler = new RealResampler(decimatedSampleRate, DEMODULATED_AUDIO_SAMPLE_RATE, 4192, 512);
 
@@ -508,13 +519,18 @@ public class NBFMDecoder extends SquelchControlDecoder implements ISourceEventLi
             if(mCTCSSDetector != null)
             {
                 CTCSSMessage ctcssMessage = mCTCSSDetector.process(resampled);
-                getMessageListener().receive(ctcssMessage);     // sending: one of the listeners is NBFMDecoderState
-                if(ctcssMessage.getCallEvent() != null)
+
+                //The detector returns null for a buffer shorter than its minimum block size
+                if(ctcssMessage != null)
                 {
-                    // handles START, CONTINUATION, END.
-                    broadcast(new DecoderStateEvent(this, ctcssMessage.getCallEvent(), State.CALL, 0));
+                    getMessageListener().receive(ctcssMessage);     // sending: one of the listeners is NBFMDecoderState
+                    if(ctcssMessage.getCallEvent() != null)
+                    {
+                        // handles START, CONTINUATION, END.
+                        broadcast(new DecoderStateEvent(this, ctcssMessage.getCallEvent(), State.CALL, 0));
+                    }
+                    mMute = ctcssMessage.getMutedStatus();
                 }
-                mMute = ctcssMessage.getMutedStatus();
             }
             /*
              * While the CTCSS decoder can determine a tone in a single buffer of resampled audio, the DCS decoder
@@ -583,7 +599,7 @@ public class NBFMDecoder extends SquelchControlDecoder implements ISourceEventLi
         {
             if(sourceEvent.getEvent() == SourceEvent.Event.NOTIFICATION_SAMPLE_RATE_CHANGE)
             {
-                setSampleRate(sourceEvent.getValue().doubleValue());
+                setSampleRate(sourceEvent.getValue().doubleValue(), sourceEvent.isChannelFiltered());
             }
         }
     }

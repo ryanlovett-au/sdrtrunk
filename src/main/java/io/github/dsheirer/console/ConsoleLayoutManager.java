@@ -23,7 +23,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import io.github.dsheirer.alias.Alias;
 import io.github.dsheirer.alias.AliasModel;
-import io.github.dsheirer.preference.UserPreferences;
+import io.github.dsheirer.settings.Settings;
 import io.github.dsheirer.sample.Broadcaster;
 import io.github.dsheirer.sample.Listener;
 import io.github.dsheirer.util.ThreadPool;
@@ -103,7 +103,7 @@ public class ConsoleLayoutManager
     private ScheduledFuture<?> mSaveFuture;
     private ConsoleLayout mLayout = new ConsoleLayout();
     private Path mLayoutPath;
-    private long mDetachCount;
+    private long mRelocateCount;
     private volatile AliasModel mAliasModel;
 
     /**
@@ -132,12 +132,12 @@ public class ConsoleLayoutManager
     /**
      * Legacy (global) console layout file path used before console layouts were stored per playlist:
      * [application root]/console/console_layout.json
-     * @param userPreferences for resolving the application root directory
+     * @param settings for resolving the application root directory
      * @return legacy layout file path
      */
-    public static Path getLegacyLayoutPath(UserPreferences userPreferences)
+    public static Path getLegacyLayoutPath(Settings settings)
     {
-        return userPreferences.getDirectoryPreference().getDirectoryApplicationRoot().resolve(CONSOLE_DIRECTORY)
+        return settings.getDirectorySettings().getDirectoryApplicationRoot().resolve(CONSOLE_DIRECTORY)
             .resolve(LAYOUT_FILE_NAME);
     }
 
@@ -165,6 +165,19 @@ public class ConsoleLayoutManager
         }
 
         return playlistPath.resolveSibling(name + SIDECAR_FILE_SUFFIX);
+    }
+
+    /**
+     * Console layout file path for a playlist that is stored in the database: '[playlist name].console.json' in the
+     * playlist directory.  Characters that aren't allowed in a file name are replaced with an underscore.
+     *
+     * @param directory for console layout files
+     * @param playlistName for the playlist
+     * @return console layout file path
+     */
+    public static Path getLayoutPath(Path directory, String playlistName)
+    {
+        return directory.resolve(playlistName.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_") + SIDECAR_FILE_SUFFIX);
     }
 
     /**
@@ -767,35 +780,28 @@ public class ConsoleLayoutManager
     }
 
     /**
-     * Saves any pending changes and then detaches the current layout file: later changes are not saved to any file
-     * until a layout file is loaded with load(Path).  Invoke before the layout file is replaced on disk (for example
-     * by a configuration import), so that the in-memory layout is never saved over the replacement file.
+     * Moves the current layout file to a new path, for example when the playlist is renamed.  Any pending changes are
+     * saved first and later changes are saved to the new path.
+     * @param layoutPath to move the layout file to, replacing an existing file
+     * @throws IOException if the file can't be moved, in which case the current layout file is still used
      */
-    public void detach()
+    public void relocate(Path layoutPath) throws IOException
     {
         saveNow();
 
-        synchronized(mSaveFutureLock)
-        {
-            if(mSaveFuture != null)
-            {
-                mSaveFuture.cancel(false);
-                mSaveFuture = null;
-            }
-
-            mSavePending.set(false);
-        }
-
-        synchronized(this)
-        {
-            mLayoutPath = null;
-            mDetachCount++;
-        }
-
-        //Wait for any in-progress save to complete
+        //Holding the save lock waits for any in-progress save to complete
         synchronized(mSaveLock)
         {
-            mLog.info("Console layout file was detached");
+            synchronized(this)
+            {
+                if(mLayoutPath != null && !mLayoutPath.equals(layoutPath) && Files.exists(mLayoutPath))
+                {
+                    Files.move(mLayoutPath, layoutPath, StandardCopyOption.REPLACE_EXISTING);
+                }
+
+                mLayoutPath = layoutPath;
+                mRelocateCount++;
+            }
         }
     }
 
@@ -815,14 +821,14 @@ public class ConsoleLayoutManager
     {
         ConsoleLayout snapshot;
         Path path;
-        long detachCount;
+        long relocateCount;
 
         //Capture the layout and layout file together so that a layout is never saved to another playlist's file
         synchronized(this)
         {
             snapshot = mLayout.copyOf();
             path = mLayoutPath;
-            detachCount = mDetachCount;
+            relocateCount = mRelocateCount;
         }
 
         if(path == null)
@@ -833,12 +839,12 @@ public class ConsoleLayoutManager
 
         synchronized(mSaveLock)
         {
-            //Don't save a snapshot captured before the layout file was detached (it may since have been replaced)
+            //Don't recreate the previous file from a snapshot captured before the layout file was relocated
             synchronized(this)
             {
-                if(detachCount != mDetachCount)
+                if(relocateCount != mRelocateCount)
                 {
-                    mLog.info("Console layout save was skipped - the layout file was detached");
+                    scheduleSave();
                     return;
                 }
             }

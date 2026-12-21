@@ -22,10 +22,10 @@ import io.github.dsheirer.configuration.transfer.ConfigurationBundle;
 import io.github.dsheirer.configuration.transfer.ConfigurationBundleReader;
 import io.github.dsheirer.configuration.transfer.ConfigurationManifest;
 import io.github.dsheirer.configuration.transfer.ConfigurationTransferService;
-import io.github.dsheirer.configuration.transfer.PlaylistImporter;
 import io.github.dsheirer.controller.channel.Channel;
 import io.github.dsheirer.controller.channel.ChannelException;
 import io.github.dsheirer.playlist.PlaylistManager;
+import io.github.dsheirer.playlist.PlaylistStore.PlaylistStoreException;
 import java.io.File;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
@@ -198,7 +198,16 @@ public class ImportConfigurationDialog extends Dialog<Void>
         //Playlists
         mBundleContent.getChildren().addAll(new Separator(), ConfigurationDialogSupport.createHeading("Playlists"));
         List<String> names = mBundle.getPlaylistNames();
-        List<String> existing = PlaylistImporter.getExistingPlaylists(names, mService.getPlaylistDirectory());
+        List<String> existing = List.of();
+
+        try
+        {
+            existing = mService.getExistingPlaylists(names);
+        }
+        catch(PlaylistStoreException pse)
+        {
+            mLog.error("Error reading playlists", pse);
+        }
 
         if(names.isEmpty())
         {
@@ -221,7 +230,7 @@ public class ImportConfigurationDialog extends Dialog<Void>
 
             if(existing.contains(name))
             {
-                notes.add("replaces the existing file");
+                notes.add("replaces the existing playlist");
             }
 
             CheckBox checkBox = new CheckBox(name + (notes.isEmpty() ? "" : " (" + String.join(", ", notes) + ")"));
@@ -233,9 +242,8 @@ public class ImportConfigurationDialog extends Dialog<Void>
 
         if(!names.isEmpty())
         {
-            mBundleContent.getChildren().add(ConfigurationDialogSupport.createNote("Playlists are imported into " +
-                mService.getPlaylistDirectory() + ".  A replaced playlist or console layout file is kept as a " +
-                "backup (.pre-import-[date_time])."));
+            mBundleContent.getChildren().add(ConfigurationDialogSupport.createNote("A replaced playlist is " +
+                "kept, with its console layout, as '[name] (before import [date time])'."));
         }
 
         //Settings
@@ -244,10 +252,9 @@ public class ImportConfigurationDialog extends Dialog<Void>
         if(mBundle.hasTunerState())
         {
             mTunersCheckBox.setText("Tuner settings (" + mBundle.getTunerState().getTunerConfigurations().size() +
-                " tuner(s), " + mBundle.getTunerState().getDisabledTuners().size() + " disabled tuner(s))");
-            mTunersCheckBox.setTooltip(new Tooltip("Settings apply to the same tuners (matched by serial number).  " +
-                "A tuner that is plugged in now uses the imported settings after you unplug and replug it, or " +
-                "restart sdrtrunk."));
+                " tuner(s))");
+            mTunersCheckBox.setTooltip(new Tooltip("Used by the next tuner of the same type that you plug in.  " +
+                "If the tuner is plugged in now, unplug and replug it, or restart sdrtrunk."));
             mTunersCheckBox.setSelected(true);
             mBundleContent.getChildren().add(mTunersCheckBox);
         }
@@ -352,12 +359,23 @@ public class ImportConfigurationDialog extends Dialog<Void>
         }
 
         List<String> playlists = getSelectedPlaylists();
-        List<String> replaced = PlaylistImporter.getExistingPlaylists(playlists, mService.getPlaylistDirectory());
+        List<String> replaced;
+
+        try
+        {
+            replaced = mService.getExistingPlaylists(playlists);
+        }
+        catch(PlaylistStoreException pse)
+        {
+            mLog.error("Error reading playlists", pse);
+            ConfigurationDialogSupport.showError(getWindow(), TITLE, "Unable to read the playlists", pse.getMessage());
+            return;
+        }
 
         if(!replaced.isEmpty())
         {
             Alert confirm = new Alert(Alert.AlertType.CONFIRMATION, "Replace " + String.join(", ", replaced) +
-                "?\n\nThe existing playlist and console layout files are kept as backups.", ButtonType.CANCEL,
+                "?\n\nThe existing playlist is kept, with its console layout, under another name.", ButtonType.CANCEL,
                 ButtonType.OK);
             confirm.initOwner(getWindow());
             confirm.setTitle(TITLE);
@@ -388,7 +406,7 @@ public class ImportConfigurationDialog extends Dialog<Void>
         ConfigurationDialogSupport.showSummary(getWindow(), TITLE, "Configuration imported", result.getSummary());
         close();
 
-        if(result.activePlaylist() != null)
+        if(result.playlists() != null && result.playlists().active() != null)
         {
             promptAutoStart();
         }

@@ -38,7 +38,7 @@ activity and plays audio according to per-card settings.
 | Audio | A new console mixer replaces `AudioPlaybackManager` output whenever console mode is enabled (regardless of which window is visible). Each active call is a voice with gain, mute and pan; voices are summed per side with a limiter. Duplicate-call suppression and linked-segment continuity carry over. |
 | Window lifecycle | Closing the main window hides it if the console window is open; the app exits only via File → Exit, or when closing the last application window. |
 | Console mode | A `consoleModeEnabled` setting (default off). Only when on does the console mixer replace traditional playback and the talkgroup filter apply, so users without a console see no change. |
-| Persistence | One console layout per playlist, stored as a sidecar JSON file next to the playlist file and loaded when the playlist is loaded. Cards reference aliases by UUID (`uuid` XML attribute on `<alias>`). |
+| Persistence | One console layout per playlist, stored as a sidecar JSON file next to the playlist file and loaded when the playlist is loaded. Cards reference aliases by UUID (`uuid` XML attribute on `<alias>`). Since upstream moved playlists into a database (December 2026) the layout is `<playlist name>.console.json` in the playlist folder, the same file that a `<playlist name>.xml` used, so upgrading keeps it. It follows the playlist on rename, copy, file import/export and delete (`PlaylistManager`). Upstream's `uid` alias attribute is only unique within a playlist, so cards still use `uuid`. |
 | Alias re-binding | Each card also stores a fallback signature (alias list name, alias name, protocol and first talkgroup). If a card's UUID is not found (e.g. the playlist was saved by an older sdrtrunk that dropped the attribute), the card is re-bound by signature and its UUID updated; unmatched cards are kept and shown as unlinked. |
 | Clear audio alert | Learned per card (3 consecutive encrypted calls) with an Auto / Always / Never override; triggered by clear audio in the console mixer, once per call; beep on the card's side even when muted. |
 | Visual design | Direction C (classic dense: group columns, control channel strip, activity log) with Direction A's per-card mute button and L/B/R segmented control. Mockups: https://claude.ai/artifact/RbFMWcUYnqkm8DfLkdYwRV |
@@ -85,7 +85,7 @@ Network configuration monitors ──► structured control channel snapshot ─
    channel's processing chain and fills the control strip chips (site, RFSS-site e.g. "1-3", NAC, frequency, quality or
    state, details in the tooltip). Cards show the decoded site of the control channel that granted the call
    (e.g. "North Hill · 1-3"), resolved by `ControlChannelMonitor` from the call's configured site/channel name.
-5. **Alias sheet editor (done):** View → Alias Sheet. Inline edit, paste from
+5. **Alias sheet editor (done):** Tools → Alias Sheet. Inline edit, paste from
    Excel/Sheets, fill-down, search/filter, CSV import/export, undo, duplicate/overlap highlighting, console group
    column (adds/moves/removes the alias's card). Built on a cell-selection `TableView` rather than ControlsFX
    `SpreadsheetView`: the SpreadsheetView skin needs a JavaFX internal package export
@@ -109,29 +109,21 @@ Network configuration monitors ──► structured control channel snapshot ─
 
 ## Console window menus and header
 
-The console window has its own in-window menu bar (like the main window's Swing menu bar, not the macOS system menu
-bar). It is styled at runtime to look like the main window's Swing (FlatLaf) menus in the active theme:
-`gui.console.ConsoleMenuTheme` reads the FlatLaf `UIManager` values on the Swing thread (MenuBar/PopupMenu/MenuItem
-colours, accelerator and disabled colours, separator, check mark colour, popup corner radius and shadow, menu font and
-UI scale) and generates a stylesheet scoped to `.console-menu-bar` (including the label text nodes, which the dark
-JavaFX stylesheet styles directly). It is re-applied on application preference (theme) changes. The menu font is the
-Swing menu font's family and size (FlatLaf fonts are already scaled by the GUI scale, so the size is not scaled again),
-mapped to the JavaFX family that renders the same face (`ConsoleFonts.getMatchingFamily()`): macOS system font names
-(`.AppleSystemUIFont`) map to JavaFX `System`; on macOS JavaFX resolves FlatLaf's `Helvetica Neue` to the Thin face, so
-the regular face is loaded from `/System/Library/Fonts/HelveticaNeue.ttc` (falling back to `System`). Menu bar items and
-menu items have the Swing row height (font height plus the 3 px FlatLaf margins, e.g. 23 px at 100%).
+The console window's menu bar works like the main window's (JavaFX) menu bar: the system menu bar on macOS and part of the
+window on other platforms, with the application theme's palette (`ThemeManager`) and the same icons.
 
-- **File:** Traditional view (shows the main window), Exit.
-- **View:** the main window's View menu items, labels, order and FontAwesome icons: Playlist Editor, Alias Sheet,
-  separator, Application Log Files, Audio Recordings, Channel Event Log Files, Icon Manager, Message Recording Viewer
-  (.bits), Screen Captures, User Preferences (folders opened via `gui.DirectoryOpener`). Radio Console (this window),
-  Tuners and the main window display options are not repeated. Icons are `jiconfont` `IconNode` glyphs coloured like
-  the item text (including hover/selection).
+- **File:** Traditional view (shows the main window), Export Configuration…, Import Configuration…, Exit.
+- **View:** Playlist Editor, Alias Sheet, separator, Application Log Files, Audio Recordings, Channel Event Log Files,
+  Icon Manager, Message Recording Viewer (.bits), Screen Captures, Settings… Radio Console (this window), Tuners and the
+  main window display options are not repeated.
 - **Console:** Edit layout (Ctrl/Cmd+E, in sync with the header button), Add group…, Collapse all groups, Expand all
   groups, Console mode, Follow only console talkgroups, Activity hang time, Show all traffic in activity log, Alert on
   clear audio from encrypted talkgroups.
 
 The header keeps the title, the Edit layout button, the Console mode switch and the clock (wrapping at narrow widths).
+
+Closing: `ApplicationWindowRegistry` hides the main window (`MainWindow`) while the console is showing, and exits when the
+last of the two closes. The shutdown runs on its own thread because it stops the JavaFX toolkit.
 
 ## Light and dark palettes
 
@@ -317,7 +309,7 @@ unknown (no messages yet, or none for 3 seconds).
 
 Moves a whole setup to another computer: install the release there, File → Export Configuration… on the old computer,
 File → Import Configuration… on the new one, plug in the tuner. Both the main window and the console window have the
-items (`ExportConfigurationRequest` / `ImportConfigurationRequest`, handled by `JavaFxWindowManager`). The user selects
+items (`ExportConfigurationRequest` / `ImportConfigurationRequest`, handled by `WindowManager`). The user selects
 what to export and, after the file is read and validated, what to import. Non-GUI logic is in
 `io.github.dsheirer.configuration.transfer`.
 
@@ -328,14 +320,14 @@ what to export and, after the file is read and validated, what to import. Non-GU
 | `manifest.json` | `format` (`sdrtrunk-configuration`), `formatVersion` (1), `created` (ISO-8601), `applicationVersion` (jar `Implementation-Version`, when known), `currentPlaylist`, `playlists` (`name`, `current`, `consoleLayout`), `tuners`, `preferences` |
 | `playlists/<name>.xml` | playlist file (aliases, channels, streaming, channel maps) |
 | `playlists/<name>.console.json` | the playlist's console layout (groups, cards, spans, volume/mute/pan, console mode), when it exists |
-| `tuners/tuner_configuration.json` | `TunerConfigurationState`: tuner configurations (gain, PPM, sample rate, …, keyed by tuner type + serial) and disabled tuners |
+| `tuners/tuner_configuration.json` | `TunerConfigurationState`: tuner configurations (gain, PPM, sample rate, …) and disabled tuners |
 | `preferences/preferences.json` | `{ node path relative to /io/github/dsheirer → { key → string value } }` |
 
 Playlist names are sanitized (letters, digits, space and `-_.()+,`, no leading dot, `.xml`) and made unique
-(`default-2.xml`) when two playlists in different folders share a name. Recording tuners are not exported (they refer
+(`default-2.xml`) when two playlist names are the same after sanitizing. Recording tuners are not exported (they refer
 to local recording files).
 
-**Preferences whitelist** (node paths derived from the preference classes' packages): application (theme, scale,
+**Preferences whitelist** (node paths from `Setting`, which keeps the node paths of earlier versions, so bundles from those versions can be imported): application (theme, scale,
 auto-start), playback (incl. audio output device name and channel count — console pan needs the stereo device),
 talkgroup format, duplicate call management, decode event, MP3, record, source (tuner channelizer and multi-frequency
 rotation), RadioReference selections without `user.name` / `user.authorization`, and from directory only
@@ -345,25 +337,23 @@ main window's node, the RadioReference login, recordings and event logs. Values 
 bundle are ignored on import.
 
 **Export** saves pending playlist and console layout changes first (`PlaylistManager.flushPendingSaves()`), then
-reads the playlist files from disk, the in-memory tuner state (`TunerConfigurationManager.getTransferableState()`) and
+reads the playlists from the database (as playlist files), the console layout files, the in-memory tuner state (`TunerConfigurationManager.getTransferableState()`) and
 the whitelisted preferences. The zip is written to a temporary file and moved into place.
 
 **Import** reads the whole bundle first and rejects it when the manifest is missing or from a newer format version,
 an entry name is absolute or contains `..`/`\`/`:` (path traversal), an entry is not part of the format or not listed
 in the manifest, an entry is too large, or a playlist / layout / tuner / preferences file doesn't parse.
 
-- Playlists are written into the playlist folder (`DirectoryPreference.getDirectoryPlaylist()`) and added to the
-  playlist list. An existing `.xml` / `.console.json` is backed up as `<file>.pre-import-<yyyyMMdd_HHmmss>` and replaced
-  (an existing layout is moved aside when the bundle has no layout for that playlist; a stale `.lck` file is removed so
-  the playlist manager doesn't restore its `.backup` over the import).
-- When the current playlist is replaced, or the bundle's current playlist becomes active,
-  `PlaylistManager.replacePlaylistFiles()` saves pending changes, detaches the console layout file
-  (`ConsoleLayoutManager.detach()`: later saves of the old in-memory layout are dropped) and suspends playlist saves
-  while the files are written, then sets the playlist preference and reloads (`init()`) without saving the old models
-  over the imported files. The user is then offered to start auto-start channels.
-- Tuner settings merge (`TunerConfigurationManager.importState()`): a configuration replaces the one with the same
-  tuner type + serial, others are added, disabled tuners are merged, saved immediately. A tuner that is plugged in
-  picks the settings up after unplug/replug or restart.
+- Playlists are imported into the database (`PlaylistImporter`, through `IPlaylistLibrary`, which `PlaylistManager`
+  implements) and their console layouts are written to the playlist folder. An existing playlist with the same name is
+  renamed, with its console layout, to `<name> (before import <date time>)`; if the import fails the name is restored. An
+  empty existing playlist (new installation) is deleted instead.
+- The bundle's current playlist, or the playlist that replaces the current one, is then selected. The user is offered to
+  start auto-start channels.
+- Tuner settings: sdrtrunk identifies USB tuners by bus and port, not by serial number, so an imported configuration
+  can't be matched to a tuner on another computer. `TunerConfigurationManager.importState()` keeps imported configurations
+  aside (`importedConfigurations` in `tuner_configuration.json`) and the next tuner of the same type that starts uses it,
+  preferring the same port. Disabled tuners are not imported, since the port can have another tuner.
 - Preferences are written into the whitelisted nodes; preference objects cache values, so they take effect after
   sdrtrunk restarts.
 - A summary lists the imported playlists, the backups and the tuner/preference counts.
