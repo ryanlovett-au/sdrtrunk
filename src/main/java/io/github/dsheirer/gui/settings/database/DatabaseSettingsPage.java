@@ -100,6 +100,7 @@ public class DatabaseSettingsPage extends SettingsPage
     private final Spinner<Integer> mSizeGBSpinner = new Spinner<>(1, 100_000, DatabaseSettings.DEFAULT_SIZE_LIMIT_MB / MB_PER_GB);
     private final ComboBox<AgeOffAction> mSizeActionComboBox = new ComboBox<>();
     private final ComboBox<RetentionPeriod> mRetentionComboBox = new ComboBox<>();
+    private final ToggleSwitch mStoreEventsSwitch = new ToggleSwitch();
     private final ToggleSwitch mEventRuleSwitch = new ToggleSwitch();
     private final Spinner<Integer> mEventDaysSpinner = new Spinner<>(1, 36500, DatabaseSettings.DEFAULT_EVENT_AGE_DAYS);
     private final ToggleSwitch mStreamActivityRuleSwitch = new ToggleSwitch();
@@ -152,7 +153,7 @@ public class DatabaseSettingsPage extends SettingsPage
     private void createDatabaseSection()
     {
         SettingsSection section = addSection("Database");
-        section.addHelp("sdrtrunk stores a record of each call and decode event in this database.  The built-in " +
+        section.addHelp("sdrtrunk stores your playlists, a record of each call and, optionally, decode events in this database.  The built-in " +
             "database needs no setup.  You can use a MariaDB or PostgreSQL server instead; sdrtrunk creates the " +
             "schema and tables automatically.  The user needs permission to create schemas and tables.");
         mStatusLabel.setWrapText(true);
@@ -296,6 +297,15 @@ public class DatabaseSettingsPage extends SettingsPage
                 mSizeGBSpinner.getValueFactory()::setValue)
             .defaultValue(mSizeActionComboBox.valueProperty(), AgeOffAction.DELETE_CALL_AND_RECORDING,
                 mSizeActionComboBox::setValue);
+
+        mStoreEventsSwitch.setSelected(mDatabaseSettings.isStoreEvents());
+        mStoreEventsSwitch.selectedProperty().addListener((obs, old, selected) ->
+            mDatabaseSettings.setStoreEvents(selected));
+        section.addRow("Keep decode event history", mStoreEventsSwitch)
+            .defaultValue(mStoreEventsSwitch.selectedProperty(), DatabaseSettings.DEFAULT_STORE_EVENTS,
+                mStoreEventsSwitch::setSelected)
+            .help("When off, the Events tab only shows recent events of this session.  A busy control channel " +
+                "produces many events, which use a lot of disk space.");
 
         mEventRuleSwitch.setSelected(mDatabaseSettings.isEventRuleEnabled());
         mEventDaysSpinner.getValueFactory().setValue(mDatabaseSettings.getEventRuleDays());

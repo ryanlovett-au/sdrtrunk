@@ -18,9 +18,11 @@
  */
 package io.github.dsheirer.event;
 
+import io.github.dsheirer.database.DatabaseManager;
 import io.github.dsheirer.database.IdentifierRecord;
 import io.github.dsheirer.database.call.PatchedTalkgroup;
 import io.github.dsheirer.database.event.EventRecord;
+import io.github.dsheirer.database.event.EventSearchCriteria;
 import io.github.dsheirer.identifier.Identifier;
 import io.github.dsheirer.identifier.IdentifierCollection;
 import io.github.dsheirer.identifier.configuration.AliasListConfigurationIdentifier;
@@ -36,11 +38,15 @@ import io.github.dsheirer.protocol.Protocol;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -142,5 +148,53 @@ public class EventManagerTest
         assertEquals(500L, record.getToValue());
         assertEquals(List.of(new PatchedTalkgroup(100, null), new PatchedTalkgroup(101, null)),
             record.getPatchedTalkgroups());
+    }
+
+    /**
+     * An event that arrives while history is off is shown but not stored.
+     */
+    @Test
+    public void eventsAreOnlyStoredWhenHistoryIsOn(@TempDir Path directory) throws Exception
+    {
+        Settings settings = new Settings();
+        assertFalse(settings.getDatabaseSettings().isStoreEvents(), "history is off by default");
+        settings.getDirectorySettings().setDirectoryApplicationRoot(directory);
+        DatabaseManager databaseManager = new DatabaseManager(settings);
+        databaseManager.start();
+        AtomicBoolean store = new AtomicBoolean(false);
+        EventManager eventManager = new EventManager(settings.getTalkgroupFormatSettings(), databaseManager,
+            store::get);
+        List<EventRecord> snapshots = new ArrayList<>();
+        eventManager.addEventListener(snapshots::add);
+
+        try
+        {
+            eventManager.receive(groupCall(1000, 100, 1));
+            eventManager.process();
+            assertEquals(1, snapshots.size(), "events are still shown");
+
+            store.set(true);
+            eventManager.receive(groupCall(2000, 200, 2));
+            eventManager.process();
+            assertEquals(2, snapshots.size());
+
+            //The database writes the events in the background, both together if the first event were stored
+            List<EventRecord> stored = List.of();
+
+            for(int x = 0; x < 100 && stored.isEmpty(); x++)
+            {
+                Thread.sleep(50);
+                stored = databaseManager.searchEvents(EventSearchCriteria.all(), 0, 10).get().events();
+            }
+
+            assertEquals(1, stored.size(), "only the event that arrived while history was on is stored");
+            assertEquals(200L, stored.getFirst().getToValue());
+        }
+        finally
+        {
+            eventManager.stop();
+            databaseManager.stop();
+            settings.getDirectorySettings().resetDirectoryApplicationRoot();
+        }
     }
 }

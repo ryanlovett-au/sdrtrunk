@@ -65,6 +65,7 @@ public enum Setting
     DATABASE_AUDIT_RULE_ENABLED(Node.DATABASE, "ageoff.audit.enabled"),
     DATABASE_EVENT_RULE_DAYS(Node.DATABASE, "ageoff.events.days"),
     DATABASE_EVENT_RULE_ENABLED(Node.DATABASE, "ageoff.events.enabled"),
+    DATABASE_EVENT_STORE(Node.DATABASE, "events.store"),
     DATABASE_HOST(Node.DATABASE, "database.host"),
     DATABASE_NAME(Node.DATABASE, "database.name"),
     DATABASE_PASSWORD(Node.DATABASE, "database.password"),

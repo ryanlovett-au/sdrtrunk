@@ -673,7 +673,7 @@ public class EventsView extends VBox
                 }
 
                 unsaved.sort((a, b) -> Long.compare(b.getStartTime(), a.getStartTime()));
-                events.addAll(unsaved);
+                events.addAll(unsaved.subList(0, Math.min(unsaved.size(), mPageSize)));
             }
 
             for(EventRecord stored: result.events())
@@ -685,7 +685,8 @@ public class EventsView extends VBox
             }
 
             preserveSelection(() -> mEvents.setAll(events));
-            mTotal = result.total();
+            //Events that aren't stored aren't in the result count
+            mTotal = Math.max(result.total(), offset + events.size());
             updatePaging();
         }));
     }
@@ -702,7 +703,8 @@ public class EventsView extends VBox
         else
         {
             mStatusLabel.setText("Events " + (mOffset + 1) + " - " + Math.min(mTotal, mOffset + mPageSize) + " of " +
-                mTotal + (mCriteria.isEmpty() ? "" : " matching"));
+                mTotal + (mCriteria.isEmpty() ? "" : " matching") + (mEventManager != null &&
+                !mEventManager.isStoringEvents() ? "  (event history is off)" : ""));
         }
     }
 

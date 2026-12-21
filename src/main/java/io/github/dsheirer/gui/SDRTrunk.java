@@ -197,7 +197,8 @@ public class SDRTrunk implements Listener<TunerEvent>
         mCallManager = new CallManager(mSettings, mDatabaseManager);
         mCallManager.setConsoleCardResolver(mPlaylistManager.getConsoleCardResolver());
         mCallManager.start();
-        mEventManager = new EventManager(mSettings.getTalkgroupFormatSettings(), mDatabaseManager);
+        mEventManager = new EventManager(mSettings.getTalkgroupFormatSettings(), mDatabaseManager,
+            mSettings.getDatabaseSettings()::isStoreEvents);
         mEventManager.start();
         mStreamActivityRecorder = new StreamActivityRecorder(mDatabaseManager,
             mPlaylistManager.getBroadcastModel().getStreamActivityModel());

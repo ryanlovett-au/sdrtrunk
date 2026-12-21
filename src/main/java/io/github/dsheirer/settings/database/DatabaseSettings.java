@@ -39,6 +39,7 @@ public class DatabaseSettings extends AbstractSettings
     public static final String DEFAULT_POSTGRES_DATABASE = "postgres";
     public static final int DEFAULT_AGE_DAYS = 30;
     public static final int DEFAULT_EVENT_AGE_DAYS = 30;
+    public static final boolean DEFAULT_STORE_EVENTS = false;
     public static final int DEFAULT_STREAM_ACTIVITY_AGE_DAYS = 3;
     public static final int DEFAULT_AUDIT_AGE_DAYS = 365;
     public static final int DEFAULT_BACKUP_RETAIN = 7;
@@ -152,6 +153,21 @@ public class DatabaseSettings extends AbstractSettings
     public void setBackupRetain(int retain)
     {
         Setting.DATABASE_BACKUP_RETAIN.putInt(Math.clamp(retain, 1, MAX_BACKUP_RETAIN));
+        notifySettingsUpdated();
+    }
+
+    /**
+     * Indicates if decode events are stored in the database.  When false, the Events tab shows the events of the current
+     * session only.  Default: false, because a busy control channel produces many events.
+     */
+    public boolean isStoreEvents()
+    {
+        return Setting.DATABASE_EVENT_STORE.getBoolean(DEFAULT_STORE_EVENTS);
+    }
+
+    public void setStoreEvents(boolean store)
+    {
+        Setting.DATABASE_EVENT_STORE.putBoolean(store);
         notifySettingsUpdated();
     }
 

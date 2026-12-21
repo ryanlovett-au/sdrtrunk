@@ -52,9 +52,10 @@ import java.util.concurrent.LinkedTransferQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /**
- * Collects the decode events from all channels: saves each event to the database and broadcasts it to the event
+ * Collects the decode events from all channels: saves each event to the database (when enabled) and broadcasts it to the event
  * listeners (Events tab, and later external subscribers), so they see the same event activity.
  *
  * Decoders update an event after it is first broadcast (for example the duration of a call, or the identifiers as
@@ -81,18 +82,40 @@ public class EventManager implements Listener<IDecodeEvent>
         Executors.newSingleThreadScheduledExecutor(new NamingThreadFactory("sdrtrunk event manager"));
     private final TalkgroupFormatSettings mTalkgroupFormatSettings;
     private final DatabaseManager mDatabaseManager;
+    private final BooleanSupplier mStoreEvents;
     private long mNextEventKey = 1;
     private ScheduledFuture<?> mProcessorHandle;
 
     /**
-     * Constructs an instance
+     * Constructs an instance that stores the events when there is a database
      * @param talkgroupFormatSettings for formatting the TO and FROM identifiers
      * @param databaseManager to store the events, or null to only broadcast the events
      */
     public EventManager(TalkgroupFormatSettings talkgroupFormatSettings, DatabaseManager databaseManager)
     {
+        this(talkgroupFormatSettings, databaseManager, () -> true);
+    }
+
+    /**
+     * Constructs an instance
+     * @param talkgroupFormatSettings for formatting the TO and FROM identifiers
+     * @param databaseManager to store the events, or null to only broadcast the events
+     * @param storeEvents indicates if events are currently stored, otherwise they are only broadcast
+     */
+    public EventManager(TalkgroupFormatSettings talkgroupFormatSettings, DatabaseManager databaseManager,
+                        BooleanSupplier storeEvents)
+    {
+        mStoreEvents = storeEvents;
         mTalkgroupFormatSettings = talkgroupFormatSettings;
         mDatabaseManager = databaseManager;
+    }
+
+    /**
+     * Indicates if events are currently stored in the database
+     */
+    public boolean isStoringEvents()
+    {
+        return mDatabaseManager != null && mStoreEvents.getAsBoolean();
     }
 
     /**
@@ -441,7 +464,7 @@ public class EventManager implements Listener<IDecodeEvent>
             mLastSignature = signature;
             EventRecord snapshot = mRecord.copy();
 
-            if(mDatabaseManager != null)
+            if(isStoringEvents())
             {
                 //The database writer sets the row id on its own copy
                 mDatabaseManager.save(mHandle, snapshot.copy());

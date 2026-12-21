@@ -9,8 +9,8 @@ maintained by Ryan Lovett. Modifications began in October 2026 and add:
   ignored entirely (no traffic channel is allocated).
 - **Alias Sheet** (Tools > Alias Sheet): a spreadsheet-style alias editor with paste from Excel/Google Sheets,
   fill-down, undo, CSV import/export and paste from RadioReference talkgroup tables.
-- **Recording off by default**: only talkgroups whose alias is set to record are recorded, unless *Record all calls* is
-  turned on in the settings.
+- **Recording and event history off by default**: only talkgroups whose alias is set to record are recorded, unless
+  *Record all calls* is turned on, and decode events are only stored when *Keep decode event history* is turned on.
 - **Configuration export and import** (File menu): moves playlists, console layouts, tuner settings and preferences to
   another computer in one file.
 
