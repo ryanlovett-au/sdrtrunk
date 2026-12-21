@@ -214,6 +214,18 @@ public class ConsoleCardResolver implements Listener<ConsoleLayoutEvent>
     }
 
     /**
+     * Indicates if the console asks to follow calls with the specified TO identifier: the talkgroup filter is active
+     * and the call resolves to a console card.  This takes precedence over the alias Do Not Follow setting.
+     * @param aliasList for the channel carrying the call
+     * @param toIdentifier talkgroup, patch group or radio identifier
+     * @return true if the console has a card for the call
+     */
+    public boolean isRequired(AliasList aliasList, Identifier toIdentifier)
+    {
+        return isFilterActive() && getCard(aliasList, toIdentifier) != null;
+    }
+
+    /**
      * Indicates if a call described by the identifier collection should be processed.
      * @see #isAllowed(AliasList, Identifier)
      */

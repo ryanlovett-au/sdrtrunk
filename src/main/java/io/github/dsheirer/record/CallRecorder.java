@@ -51,7 +51,7 @@ import java.util.List;
 /**
  * Records call audio to MP3 or WAVE files while the call is in progress (streaming).
  *
- * Every call is recorded when the record all calls preference is enabled (default), otherwise only calls with an
+ * Every call is recorded when the record all calls preference is enabled, otherwise (default) only calls with an
  * alias that has the record option.  The recording file exists from the start of the call, and its path is stored
  * with the call.  The file name is fixed when the recording starts, so it contains the identifiers known at that time.
  * The recording starts when the call has a TO identifier, or after one second of audio without one.  The final

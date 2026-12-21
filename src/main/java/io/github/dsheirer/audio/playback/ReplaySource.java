@@ -63,7 +63,7 @@ public class ReplaySource
     /**
      * Next 20 ms of audio, silence while paused, or null when the replay is finished or stopped.  Audio thread.
      */
-    float[] next()
+    public float[] next()
     {
         if(isFinished())
         {

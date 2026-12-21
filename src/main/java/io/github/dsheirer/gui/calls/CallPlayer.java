@@ -162,7 +162,7 @@ public class CallPlayer extends HBox
             return false;
         }
 
-        if(mAudioPlaybackManager == null || mAudioPlaybackManager.getAudioChannels().isEmpty())
+        if(mAudioPlaybackManager == null || !mAudioPlaybackManager.isReplayAvailable())
         {
             mCallLabel.setText("No audio output is available for replay");
             return false;

@@ -64,6 +64,7 @@ public class AudioPlaybackManager implements Listener<AudioSegment>, IAudioContr
     private AudioOutput mAudioOutput;
     private ScheduledFuture<?> mProcessingTask;
     private volatile boolean mSuspended;
+    private volatile IReplayOutput mSuspendedReplayOutput;
     private final TalkgroupHold[] mHolds = new TalkgroupHold[2];
     private final long[] mHoldActivity = new long[2];
 
@@ -637,15 +638,57 @@ public class AudioPlaybackManager implements Listener<AudioSegment>, IAudioContr
     }
 
     /**
+     * Sets the audio engine that replays recorded calls while audio playback is suspended.
+     * @param replayOutput of the engine that owns the output device while suspended, or null
+     */
+    public void setSuspendedReplayOutput(IReplayOutput replayOutput)
+    {
+        mSuspendedReplayOutput = replayOutput;
+    }
+
+    /**
+     * Indicates if there is an audio output to replay a recorded call.
+     */
+    public boolean isReplayAvailable()
+    {
+        IReplayOutput replayOutput = mSuspendedReplayOutput;
+        return mSuspended ? replayOutput != null && replayOutput.isReplayAvailable() : !getAudioChannels().isEmpty();
+    }
+
+    /**
+     * Replays recorded calls in place of the audio channels while audio playback is suspended.
+     */
+    public interface IReplayOutput
+    {
+        /**
+         * Indicates if there is an audio output for a replay.
+         */
+        boolean isReplayAvailable();
+
+        /**
+         * Replays the recorded call, replacing any replay that is playing.
+         * @return true if the replay started
+         */
+        boolean replay(ReplaySource replay);
+    }
+
+    /**
      * Replays a recorded call through the audio channels.  A channel that is already replaying is reused, otherwise
      * an idle channel (left first), otherwise the left (or mono) channel, which drops the call that it is playing.
-     * Live calls aren't assigned to the channel while it replays.
+     * Live calls aren't assigned to the channel while it replays.  While audio playback is suspended, the call is
+     * replayed by the suspended replay output.
      *
      * @param replay to play
      * @return index of the channel that replays the call, or -1 if there is no audio output
      */
     public int replay(ReplaySource replay)
     {
+        if(mSuspended)
+        {
+            IReplayOutput replayOutput = mSuspendedReplayOutput;
+            return replayOutput != null && replayOutput.replay(replay) ? 0 : -1;
+        }
+
         mAudioChannelsLock.lock();
 
         try

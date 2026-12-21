@@ -154,8 +154,13 @@ public class MotorolaTypeIITrafficChannelManager extends TrafficChannelManager i
             //A grant is repeated during a call.  The same call can change its call type, for example to an
             //emergency.  A call that changes between clear and encrypted, or between analog and digital, is a
             //different call to this manager: one of the two is followed and the other is not.
+            //A call ignored by the console talkgroup filter that was since added to the console is processed as a new
+            //call, so that it is followed.
+            boolean nowAllowed = call.event().getDetails() != null &&
+                call.event().getDetails().startsWith(NOT_ON_CONSOLE) && isConsoleAllowed(identifierCollection);
+
             if(call.granted() && Objects.equals(call.to(), to) && call.encrypted() == message.isEncrypted() &&
-                call.digital() == message.isDigital())
+                call.digital() == message.isDigital() && !nowAllowed)
             {
                 call.event().update(message.getTimestamp());
                 broadcast(call.event());
@@ -180,6 +185,15 @@ public class MotorolaTypeIITrafficChannelManager extends TrafficChannelManager i
         {
             grantEvent.setDetails(callOptions);
             calls().tally(callKey, true, CallOutcome.ENCRYPTED);
+            broadcast(grantEvent);
+            return;
+        }
+
+        //Console talkgroup filter: report the call but don't follow it
+        if(!isConsoleAllowed(identifierCollection))
+        {
+            grantEvent.setDetails(NOT_ON_CONSOLE + " - " + grantEvent.getDetails());
+            calls().tally(callKey, true, CallOutcome.IGNORED);
             broadcast(grantEvent);
             return;
         }

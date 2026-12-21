@@ -182,8 +182,21 @@ public class TetraTrafficChannelManager extends TrafficChannelManager implements
             {
                 tracker.prefixDetails("IGNORED DATA");
             }
+            else if(call.isSpeech() && !isConsoleAllowed(ic))
+            {
+                //Console talkgroup filter: report the call but don't follow it.  Each channel allocation is evaluated
+                //again, so the call is followed if it is added to the console during the call.
+                tracker.prefixDetails(NOT_ON_CONSOLE);
+            }
             else if(!tracker.isTrafficChannelAllocated())
             {
+                String eventDetails = tracker.getEvent().getDetails();
+
+                if(eventDetails != null && eventDetails.startsWith(NOT_ON_CONSOLE))
+                {
+                    tracker.getEvent().setDetails(eventDetails.substring(NOT_ON_CONSOLE.length()).trim());
+                }
+
                 if(mAllocatedTrafficChannelMap.containsKey(channel.getDownlinkFrequency()))
                 {
                     //The traffic channel that follows the carrier follows each of its timeslots

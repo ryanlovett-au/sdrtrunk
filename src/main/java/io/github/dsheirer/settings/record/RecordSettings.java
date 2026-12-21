@@ -37,7 +37,7 @@ public class RecordSettings extends AbstractSettings
 {
     public static final RecordFormat DEFAULT_RECORD_FORMAT = RecordFormat.MP3;
     public static final BasebandRecordFormat DEFAULT_BASEBAND_RECORD_FORMAT = BasebandRecordFormat.WAVE;
-    public static final boolean DEFAULT_RECORD_ALL_CALLS = true;
+    public static final boolean DEFAULT_RECORD_ALL_CALLS = false;
     public static final RecordingFolderLayout DEFAULT_RECORDING_FOLDER_LAYOUT = RecordingFolderLayout.DEFAULT;
     public static final boolean DEFAULT_RECORDING_HOUR_FOLDER = false;
     private final static Logger mLog = LoggerFactory.getLogger(RecordSettings.class);
@@ -134,7 +134,7 @@ public class RecordSettings extends AbstractSettings
 
     /**
      * Indicates if the audio of every call is recorded.  When false, only calls with an alias that has the record
-     * option are recorded.  Default: true.
+     * option are recorded.  Default: false.
      */
     public boolean isRecordAllCalls()
     {

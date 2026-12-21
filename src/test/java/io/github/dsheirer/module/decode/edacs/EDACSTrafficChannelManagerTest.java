@@ -20,10 +20,14 @@
 package io.github.dsheirer.module.decode.edacs;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.dsheirer.protocol.Protocol;
+import io.github.dsheirer.module.decode.traffic.TrafficChannelManager;
+import io.github.dsheirer.console.ConsoleFilterFixture;
 import com.google.common.eventbus.EventBus;
 import com.google.common.eventbus.Subscribe;
 import io.github.dsheirer.controller.channel.Channel;
@@ -641,4 +645,36 @@ class EDACSTrafficChannelManagerTest
         assertEquals(4, events.size());
     }
 
+    @Test
+    void callIsFollowedOnlyWhenItIsOnTheConsole()
+    {
+        Set<IDecodeEvent> events = Collections.newSetFromMap(new IdentityHashMap<>());
+        EDACSTrafficChannelManager manager = manager(events);
+        FakeChannelProcessingManager cpm = new FakeChannelProcessingManager(manager, false);
+        EventBus bus = new EventBus();
+        bus.register(cpm);
+        manager.setInterModuleEventBus(bus);
+        ConsoleFilterFixture console = new ConsoleFilterFixture(Protocol.EDACS, 530);
+        console.applyTo(manager);
+
+        EDACSChannel channel = lcn1();
+        long start = System.currentTimeMillis();
+
+        for(int x = 0; x < 10; x++)
+        {
+            grant(manager, channel, 530, start + (x * 200));
+        }
+
+        assertEquals(0, cpm.mStartRequests, "the start is not tried again by the repeated updates");
+        assertEquals(1, events.size());
+        IDecodeEvent event = events.iterator().next();
+        assertTrue(event.getDetails().startsWith(TrafficChannelManager.NOT_ON_CONSOLE), event.getDetails());
+
+        //The call is added to the console while it is in progress
+        console.addCard();
+        grant(manager, channel, 530, start + 3200);
+        assertEquals(1, cpm.mStartRequests);
+        assertEquals(1, events.size());
+        assertFalse(event.getDetails().contains(TrafficChannelManager.NOT_ON_CONSOLE), event.getDetails());
+    }
 }

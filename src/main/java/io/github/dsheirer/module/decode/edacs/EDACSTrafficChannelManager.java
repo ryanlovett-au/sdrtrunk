@@ -218,9 +218,10 @@ public class EDACSTrafficChannelManager extends TrafficChannelManager implements
                 existingEvent.update(message.getTimestamp());
 
                 //The call may have found no traffic channel free, or its start may have been rejected: try again,
-                //once each broadcast interval.  The control channel repeats the update about five times a second.
+                //once each broadcast interval.  The control channel repeats the update about five times a second.  This
+                //also starts a call that was ignored by the console talkgroup filter and since added to the console.
                 if(!mAllocatedTrafficChannelMap.containsKey(edacsChannel) && edacsChannel.getDownlinkFrequency() != 0 &&
-                    isBroadcastDue(edacsChannel, message.getTimestamp()))
+                    isConsoleAllowed(identifierCollection) && isBroadcastDue(edacsChannel, message.getTimestamp()))
                 {
                     startTrafficChannel(message, edacsChannel, existingEvent, false);
                 }
@@ -282,6 +283,15 @@ public class EDACSTrafficChannelManager extends TrafficChannelManager implements
         mLastGrantBroadcastTimestampMap.put(edacsChannel, message.getTimestamp());
         mStaleCallSet.remove(edacsChannel);
         mPendingTeardownSet.remove(edacsChannel);
+
+        //Console talkgroup filter: report the call but don't follow it
+        if(!isConsoleAllowed(identifierCollection))
+        {
+            grantEvent.setDetails(NOT_ON_CONSOLE + " - " + grantEvent.getDetails());
+            calls().tally(callKey, true, CallOutcome.IGNORED);
+            broadcast(grantEvent);
+            return;
+        }
 
         if(edacsChannel.getDownlinkFrequency() == 0)
         {

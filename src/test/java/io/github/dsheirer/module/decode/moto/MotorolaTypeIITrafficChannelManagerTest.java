@@ -23,6 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.dsheirer.protocol.Protocol;
+import io.github.dsheirer.module.decode.traffic.TrafficChannelManager;
+import io.github.dsheirer.console.ConsoleFilterFixture;
 import com.google.common.eventbus.EventBus;
 import com.google.common.eventbus.Subscribe;
 import io.github.dsheirer.controller.channel.Channel;
@@ -546,5 +549,26 @@ class MotorolaTypeIITrafficChannelManagerTest
 
         assertEquals(pool, harness.mStarted.size());
         assertEquals(MotorolaTypeIITrafficChannelManager.MAX_TRAFFIC_CHANNELS_EXCEEDED, harness.lastDetails());
+    }
+
+    @Test
+    void callIsFollowedOnlyWhenItIsOnTheConsole()
+    {
+        Harness harness = new Harness();
+        ConsoleFilterFixture console = new ConsoleFilterFixture(Protocol.MOTOROLA_TYPE_II, TALKGROUP);
+        console.applyTo(harness.mManager);
+
+        harness.analogGrant();
+        harness.analogGrant();
+        assertTrue(harness.mStarted.isEmpty());
+        assertTrue(harness.lastDetails().startsWith(TrafficChannelManager.NOT_ON_CONSOLE), harness.lastDetails());
+        assertEquals(1, harness.mTally.get(CallOutcome.IGNORED), "a repeated grant is the same call");
+
+        //The call is added to the console while it is in progress
+        console.addCard();
+        harness.analogGrant();
+        harness.analogGrant();
+        assertEquals(1, harness.mStarted.size());
+        assertFalse(harness.lastDetails().contains(TrafficChannelManager.NOT_ON_CONSOLE), harness.lastDetails());
     }
 }

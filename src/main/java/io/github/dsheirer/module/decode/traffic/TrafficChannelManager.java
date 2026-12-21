@@ -108,13 +108,21 @@ public abstract class TrafficChannelManager extends Module
     /**
      * Indicates if a channel grant to the identifier should not be followed, because the identifier's alias is set to
      * Do Not Follow.  A patch group is followed when the patch group or any of its patched talkgroups is followed.  An
-     * identifier with no alias is followed.
+     * identifier with no alias is followed.  While the console talkgroup filter is active, a call with a console card is
+     * followed even when its alias is set to Do Not Follow.
      * @param to identifier of the channel grant
      * @return true if a traffic channel should not be allocated for the grant
      */
     protected boolean isDoNotFollow(Identifier to)
     {
         if(mAliasList == null || to == null)
+        {
+            return false;
+        }
+
+        ConsoleCardResolver resolver = mConsoleCardResolver;
+
+        if(resolver != null && resolver.isRequired(mAliasList, to))
         {
             return false;
         }

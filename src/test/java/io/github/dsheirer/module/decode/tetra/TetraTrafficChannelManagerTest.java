@@ -19,6 +19,9 @@
 
 package io.github.dsheirer.module.decode.tetra;
 
+import io.github.dsheirer.protocol.Protocol;
+import io.github.dsheirer.module.decode.traffic.TrafficChannelManager;
+import io.github.dsheirer.console.ConsoleFilterFixture;
 import com.google.common.eventbus.EventBus;
 import com.google.common.eventbus.Subscribe;
 import io.github.dsheirer.channel.state.State;
@@ -263,5 +266,39 @@ public class TetraTrafficChannelManagerTest
         DecodeEvent event = (DecodeEvent)events.iterator().next();
         assertEquals(DecodeEventType.CALL_GROUP_ENCRYPTED, event.getEventType());
         assertTrue(event.getDetails().startsWith("IGNORED ENCRYPTED"), event.getDetails());
+    }
+
+    @Test
+    void callIsFollowedOnlyWhenItIsOnTheConsole()
+    {
+        Channel control = new Channel("Control", Channel.ChannelType.STANDARD);
+        control.setDecodeConfiguration(new DecodeConfigTetra());
+        TetraTrafficChannelManager manager = new TetraTrafficChannelManager(control);
+        EventBus eventBus = new EventBus();
+        StartRequestCollector collector = new StartRequestCollector();
+        eventBus.register(collector);
+        manager.setInterModuleEventBus(eventBus);
+        ConsoleFilterFixture console = new ConsoleFilterFixture(Protocol.TETRA, GSSI);
+        console.applyTo(manager);
+        TetraCall call = new TetraCall(0);
+        call.setDestination(GSSI);
+        Set<IDecodeEvent> events = new LinkedHashSet<>();
+        manager.addDecodeEventListener(events::add);
+        TetraChannel carrier = new TetraChannel(TRAFFIC_CARRIER, TRAFFIC_FREQUENCY);
+        List<Identifier> identifiers = List.of(TetraTalkgroupIdentifier.createTo(GSSI));
+
+        manager.processChannelGrant(carrier, 3, call, identifiers, "CALL", 0);
+        manager.processChannelGrant(carrier, 3, call, identifiers, "CALL", 100);
+        assertTrue(collector.mRequests.isEmpty());
+        assertEquals(1, events.size());
+        DecodeEvent event = (DecodeEvent)events.iterator().next();
+        assertTrue(event.getDetails().startsWith(TrafficChannelManager.NOT_ON_CONSOLE), event.getDetails());
+
+        //The call is added to the console while it is in progress
+        console.addCard();
+        manager.processChannelGrant(carrier, 3, call, identifiers, "CALL", 200);
+        assertEquals(1, collector.mRequests.size());
+        assertEquals(1, events.size());
+        assertFalse(event.getDetails().contains(TrafficChannelManager.NOT_ON_CONSOLE), event.getDetails());
     }
 }

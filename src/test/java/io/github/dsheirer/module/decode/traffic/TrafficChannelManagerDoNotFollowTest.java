@@ -3,6 +3,7 @@ package io.github.dsheirer.module.decode.traffic;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.dsheirer.console.ConsoleFilterFixture;
 import io.github.dsheirer.alias.Alias;
 import io.github.dsheirer.alias.AliasList;
 import io.github.dsheirer.alias.id.talkgroup.Talkgroup;
@@ -100,5 +101,21 @@ class TrafficChannelManagerDoNotFollowTest
     {
         TestManager manager = new TestManager();
         assertFalse(manager.isDoNotFollow(APCO25Talkgroup.create(DO_NOT_FOLLOW)));
+    }
+
+    @Test
+    void consoleCardIsFollowedWhileTheConsoleFilterIsActive()
+    {
+        ConsoleFilterFixture console = new ConsoleFilterFixture(Protocol.APCO25, DO_NOT_FOLLOW);
+        console.getAlias().setDoNotFollow(true);
+        TestManager manager = new TestManager();
+        console.applyTo(manager);
+        assertTrue(manager.isDoNotFollow(APCO25Talkgroup.create(DO_NOT_FOLLOW)), "no console card");
+
+        console.addCard();
+        assertFalse(manager.isDoNotFollow(APCO25Talkgroup.create(DO_NOT_FOLLOW)));
+
+        console.getLayoutManager().setTalkgroupFilterEnabled(false);
+        assertTrue(manager.isDoNotFollow(APCO25Talkgroup.create(DO_NOT_FOLLOW)), "filter is off");
     }
 }

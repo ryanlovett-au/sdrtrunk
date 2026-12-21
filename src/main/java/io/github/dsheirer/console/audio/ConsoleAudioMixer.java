@@ -23,6 +23,7 @@ import io.github.dsheirer.audio.AudioSegment;
 import io.github.dsheirer.audio.playback.AudioOutput;
 import io.github.dsheirer.audio.playback.AudioPlaybackDeviceDescriptor;
 import io.github.dsheirer.audio.playback.AudioPlaybackManager;
+import io.github.dsheirer.audio.playback.ReplaySource;
 import io.github.dsheirer.console.AudioPan;
 import io.github.dsheirer.console.ConsoleCardResolver;
 import io.github.dsheirer.console.ConsoleLayoutEvent;
@@ -62,7 +63,7 @@ import org.slf4j.LoggerFactory;
  * playback (closing its device line) before the console output is opened; disabling closes the console output before
  * traditional playback is resumed.  Only one engine holds the device at any time.
  */
-public class ConsoleAudioMixer implements Listener<AudioSegment>
+public class ConsoleAudioMixer implements Listener<AudioSegment>, AudioPlaybackManager.IReplayOutput
 {
     private static final Logger mLog = LoggerFactory.getLogger(ConsoleAudioMixer.class);
     private static final long WATCHDOG_INTERVAL_MS = 100;
@@ -77,7 +78,7 @@ public class ConsoleAudioMixer implements Listener<AudioSegment>
     private final ConsoleAudioEngine mConsoleAudioEngine;
     private final ScheduledExecutorService mExecutorService;
     private final Listener<ConsoleLayoutEvent> mLayoutListener = this::layoutChanged;
-    private AudioOutput mAudioOutput;
+    private volatile AudioOutput mAudioOutput;
     private volatile boolean mActive;
     private boolean mDisposed;
 
@@ -107,6 +108,7 @@ public class ConsoleAudioMixer implements Listener<AudioSegment>
         mExecutorService.scheduleAtFixedRate(this::watchdog, WATCHDOG_INTERVAL_MS, WATCHDOG_INTERVAL_MS,
             TimeUnit.MILLISECONDS);
 
+        mAudioPlaybackManager.setSuspendedReplayOutput(this);
         mConsoleLayoutManager.addListener(mLayoutListener);
         MyEventBus.getGlobalEventBus().register(this);
         execute(this::updateMode);
@@ -119,6 +121,27 @@ public class ConsoleAudioMixer implements Listener<AudioSegment>
     public void receive(AudioSegment audioSegment)
     {
         mConsoleAudioEngine.receive(audioSegment);
+    }
+
+    @Override
+    public boolean isReplayAvailable()
+    {
+        return mActive && mAudioOutput != null;
+    }
+
+    /**
+     * Replays a recorded call (Calls tab) through the console output on both sides, mixed with the live calls.
+     */
+    @Override
+    public boolean replay(ReplaySource replay)
+    {
+        if(!isReplayAvailable())
+        {
+            return false;
+        }
+
+        mConsoleAudioEngine.playReplay(replay);
+        return true;
     }
 
     /**
@@ -172,6 +195,7 @@ public class ConsoleAudioMixer implements Listener<AudioSegment>
      */
     public void dispose()
     {
+        mAudioPlaybackManager.setSuspendedReplayOutput(null);
         mConsoleLayoutManager.removeListener(mLayoutListener);
         MyEventBus.getGlobalEventBus().unregister(this);
 

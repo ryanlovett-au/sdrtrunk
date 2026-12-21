@@ -20,6 +20,7 @@ package io.github.dsheirer.console.audio;
 
 import io.github.dsheirer.audio.AudioSegment;
 import io.github.dsheirer.audio.playback.AudioChannel;
+import io.github.dsheirer.audio.playback.ReplaySource;
 import io.github.dsheirer.console.AudioPan;
 import io.github.dsheirer.console.ConsoleCard;
 import io.github.dsheirer.console.ConsoleCardResolver;
@@ -115,6 +116,7 @@ public class ConsoleAudioEngine
     private float[] mTestAudio;
     private int mTestAudioOffset;
     private AudioPan mTestAudioPan;
+    private ReplaySource mReplay;
     private long mLastResolveTimestamp;
     private int mLevelFrameCount;
     private boolean mLevelsPublished;
@@ -301,7 +303,39 @@ public class ConsoleAudioEngine
     }
 
     /**
-     * Releases all voices and queued segments.
+     * Replays a recorded call at unity gain on both sides, mixed with the live calls.  Stops any replay that is
+     * currently playing.
+     * @param replay to play
+     */
+    public void playReplay(ReplaySource replay)
+    {
+        mLock.lock();
+
+        try
+        {
+            stopReplay();
+            mReplay = replay;
+        }
+        finally
+        {
+            mLock.unlock();
+        }
+    }
+
+    /**
+     * Stops the replay, if any, so that the call player shows that it ended.  Lock must be held.
+     */
+    private void stopReplay()
+    {
+        if(mReplay != null)
+        {
+            mReplay.stop();
+            mReplay = null;
+        }
+    }
+
+    /**
+     * Releases all voices and queued segments, and stops any replay.
      */
     public void releaseAll()
     {
@@ -319,6 +353,7 @@ public class ConsoleAudioEngine
             mVoices.clear();
             mAlerts.clear();
             mTestAudio = null;
+            stopReplay();
             mMixer.reset();
             mCardAccumulators.clear();
             mLeftMeter.reset();
@@ -397,6 +432,7 @@ public class ConsoleAudioEngine
             }
 
             mixTestAudio();
+            mixReplay();
             mixAlerts();
             mMixer.finishFrame();
 
@@ -605,6 +641,26 @@ public class ConsoleAudioEngine
             if(mTestAudioOffset >= mTestAudio.length)
             {
                 mTestAudio = null;
+            }
+        }
+    }
+
+    /**
+     * Mixes the next frame of the replay, if any.  Lock must be held.
+     */
+    private void mixReplay()
+    {
+        if(mReplay != null)
+        {
+            float[] samples = mReplay.next();
+
+            if(samples != null)
+            {
+                mMixer.mixDirect(samples, true, true);
+            }
+            else
+            {
+                mReplay = null;
             }
         }
     }

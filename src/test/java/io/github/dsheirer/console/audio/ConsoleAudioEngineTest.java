@@ -18,6 +18,7 @@
  */
 package io.github.dsheirer.console.audio;
 
+import io.github.dsheirer.audio.playback.ReplaySource;
 import io.github.dsheirer.alias.Alias;
 import io.github.dsheirer.alias.AliasList;
 import io.github.dsheirer.alias.id.priority.Priority;
@@ -700,5 +701,43 @@ public class ConsoleAudioEngineTest
         {
             return mDecrementCount;
         }
+    }
+
+    @Test
+    void replayIsMixedWithLiveCallsOnBothSides()
+    {
+        float[] samples = new float[FRAME * 3];
+        Arrays.fill(samples, 0.25f);
+        ReplaySource replay = new ReplaySource(samples, 1, "Call");
+        mEngine.playReplay(replay);
+        frame();
+        assertEquals(0.25f, peak(mLeft), 0.001f);
+        assertEquals(0.25f, peak(mRight), 0.001f);
+
+        replay.setPaused(true);
+        frame();
+        assertTrue(isSilent(), "paused");
+        replay.setPaused(false);
+        frame();
+        frame();
+        assertTrue(replay.isCompleted());
+        frame();
+        assertTrue(isSilent(), "finished");
+    }
+
+    @Test
+    void replayStopsWhenReplacedOrReleased()
+    {
+        ReplaySource first = new ReplaySource(new float[FRAME * 10], 1, "First");
+        ReplaySource second = new ReplaySource(new float[FRAME * 10], 2, "Second");
+        mEngine.playReplay(first);
+        frame();
+        mEngine.playReplay(second);
+        assertTrue(first.isFinished());
+        assertFalse(first.isCompleted());
+
+        //Console mode is switched off
+        mEngine.setEnabled(false);
+        assertTrue(second.isFinished());
     }
 }
