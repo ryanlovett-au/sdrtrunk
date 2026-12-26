@@ -31,6 +31,7 @@ import io.github.dsheirer.module.analyze.CandidateResult;
 import io.github.dsheirer.module.analyze.DataCandidate;
 import io.github.dsheirer.module.analyze.HeuristicResult;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 public class SurveyFingerprintTest
@@ -39,6 +40,29 @@ public class SurveyFingerprintTest
     {
         return new AnalysisSnapshot(AnalysisState.COMPLETE, 10_000, 0, bandwidth, snr, List.of(candidates), List.of(),
             null, 423_262_500);
+    }
+
+    /**
+     * Test: a short analysis that can't tell the EDACS addressing keeps the flavor that an earlier one found
+     */
+    @Test
+    void shortAnalysisKeepsTheEdacsFlavor()
+    {
+        SurveyEntry entry = new SurveyEntry();
+        Map<String,String> details = Map.of("Channel Type", "Control", "Site", "19");
+        CandidateResult flavor = new CandidateResult("EDACS Standard", CandidateGroup.PROTOCOL, 1.0, 90, 0, null,
+            null, details);
+        CandidateResult plain = new CandidateResult("EDACS", CandidateGroup.PROTOCOL, 0.95, 30, 0, null, null,
+            Map.of("Channel Type", "Control"));
+        SurveyFingerprint.apply(entry, snapshot(12000, 20, plain), 1);
+        assertEquals("EDACS", entry.getProtocol());
+        SurveyFingerprint.apply(entry, snapshot(12000, 20, flavor), 2);
+        assertEquals("EDACS Standard", entry.getProtocol());
+        SurveyFingerprint.apply(entry, snapshot(12000, 20, plain), 3);
+        assertEquals("EDACS Standard", entry.getProtocol());
+        assertEquals("19", entry.getDetails().get("Site"));
+        assertEquals("Control", entry.getChannelType());
+        assertTrue(SurveySummary.isTrunkedProtocol(entry.getProtocol()));
     }
 
     /**
@@ -293,6 +317,29 @@ public class SurveyFingerprintTest
         assertFalse(SurveyFingerprint.hasToneSquelch(other));
         other.setSignaling(List.of("DCS Code: 023N"));
         assertTrue(SurveyFingerprint.hasToneSquelch(other));
+    }
+
+    @Test
+    void dgpsStationLocationAppearsInSurveyDetails()
+    {
+        String location = "43.872469, -78.713043";
+        CandidateResult result = new CandidateResult("DGPS", CandidateGroup.PROTOCOL, 0.99, 4, 0, null, null,
+            Map.of("Source Location", location, "Reference Station", "13"));
+        SurveyEntry entry = new SurveyEntry();
+        SurveyFingerprint.apply(entry, snapshot(12_000, 16, result), 1000);
+        assertEquals("DGPS", entry.getProtocol());
+        assertEquals("Data", entry.getChannelType());
+        assertEquals(location, entry.getDetails().get("Source Location"));
+
+        CandidateResult partial = new CandidateResult("DGPS", CandidateGroup.PROTOCOL, 0.95, 1, 0, null, null,
+            Map.of("Reference Station", "13"));
+        SurveyFingerprint.apply(entry, snapshot(12_000, 16, partial), 2000);
+        assertEquals(location, entry.getDetails().get("Source Location"));
+
+        CandidateResult other = new CandidateResult("DGPS", CandidateGroup.PROTOCOL, 0.95, 1, 0, null, null,
+            Map.of("Reference Station", "14"));
+        SurveyFingerprint.apply(entry, snapshot(12_000, 16, other), 3000);
+        assertFalse(entry.getDetails().containsKey("Source Location"));
     }
 
     /**

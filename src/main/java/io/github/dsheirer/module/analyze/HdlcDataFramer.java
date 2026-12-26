@@ -19,82 +19,43 @@
 
 package io.github.dsheirer.module.analyze;
 
-/** NRZI and HDLC common to AIS and Bell 202 AX.25. No packet contents are retained as result details. */
-class HdlcFramer implements DataFramer
-{
-    private final boolean mAis;
-    private final boolean[] mRaw = new boolean[4096];
-    private final int[] mOctets = new int[512];
-    private boolean mPrevious;
-    private int mShift;
-    private int mCount = -1;
+import io.github.dsheirer.bits.BinaryMessage;
+import io.github.dsheirer.module.decode.hdlc.HdlcFramer;
+import io.github.dsheirer.module.decode.hdlc.NRZIDecoder;
 
-    HdlcFramer(boolean ais)
+/** Identifies the AIS or Bell 202 AX.25 content of HDLC frames. No packet contents are retained as result details. */
+class HdlcDataFramer implements DataFramer
+{
+    /* Shortest frame to check, including the FCS */
+    private static final int MINIMUM_FRAME_OCTETS = 9;
+    private final boolean mAis;
+    private final NRZIDecoder mLineDecoder = new NRZIDecoder();
+    private final HdlcFramer mFramer = new HdlcFramer(MINIMUM_FRAME_OCTETS);
+    private int[] mOctets;
+
+    HdlcDataFramer(boolean ais)
     {
         mAis = ais;
     }
 
     @Override
-    public String receive(boolean mark)
+    public String receive(int symbol)
     {
-        boolean bit = mark == mPrevious;
-        mPrevious = mark;
-        mShift = ((mShift << 1) | (bit ? 1 : 0)) & 255;
+        BinaryMessage frame = mFramer.process(mLineDecoder.decode(symbol != 0));
 
-        if(mShift == 0x7E)
-        {
-            //The first seven bits of the closing flag are already in the buffer.
-            int length = mCount - 7;
-            mCount = 0;
-            return length >= 72 ? checkFrame(length) : null;
-        }
-
-        if((mShift & 127) == 127 || mCount == mRaw.length)
-        {
-            mCount = -1;
-        }
-        else if(mCount >= 0)
-        {
-            mRaw[mCount++] = bit;
-        }
-        return null;
-    }
-
-    private String checkFrame(int length)
-    {
-        int ones = 0;
-        int bits = 0;
-        int value = 0;
-        int crc = 0xFFFF;
-
-        for(int x = 0; x < length; x++)
-        {
-            if(ones == 5)
-            {
-                if(mRaw[x])
-                {
-                    return null;
-                }
-                ones = 0;
-                continue;
-            }
-
-            ones = mRaw[x] ? ones + 1 : 0;
-            value = (value >>> 1) | (mRaw[x] ? 128 : 0);
-
-            if(++bits % 8 == 0)
-            {
-                mOctets[bits / 8 - 1] = value;
-                crc = DataFramer.updateCrc(crc, value);
-            }
-        }
-
-        if(ones == 5 || bits % 8 != 0 || crc != 0xF0B8)
+        if(frame == null)
         {
             return null;
         }
 
-        int bytes = bits / 8 - 2;
+        int bytes = frame.size() / 8;
+        mOctets = new int[bytes];
+
+        for(int x = 0; x < bytes; x++)
+        {
+            mOctets[x] = frame.getByte(x * 8) & 0xFF;
+        }
+
         return mAis ? ais(bytes) : ax25(bytes);
     }
 

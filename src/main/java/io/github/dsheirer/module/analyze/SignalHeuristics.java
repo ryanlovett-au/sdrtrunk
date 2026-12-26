@@ -1066,7 +1066,8 @@ public class SignalHeuristics
         //look like AM speech. Prefer a confirmed audio clock without feeding it to the RF classifiers.
         CandidateResult protocol = context.protocol();
         boolean modem = protocol != null && protocol.score() >= 0.8 &&
-            (AFSKMode.isModem(protocol.name()) || DataCandidate.Mode.matches(protocol.name()));
+            (AFSKMode.isModem(protocol.name()) || DataCandidate.Mode.matches(protocol.name()) ||
+                DgpsCandidate.NAME.equals(protocol.name()) || PagingCandidate.matches(protocol.name()));
 
         //Voice: the larger of the FM audio and AM envelope syllabic spreads
         double fmSpread = mFMVoiceWindows > 0 ? mFMVoiceSpreadSum / mFMVoiceWindows : 0.0;
@@ -1109,10 +1110,20 @@ public class SignalHeuristics
         //Fingerprint
         BurstTracker.Burst burst = activity.burst();
         boolean tdma = burst != null && tdmaScore(burst) >= 0.5;
-        List<ProtocolFingerprint.Match> matches = ProtocolFingerprint.match(new ProtocolFingerprint.Measurements(
-            mBaudRate, bauded, modulation.fsk(), modulation.psk(), modulation.pskOrder(), modulation.levelCount(levels),
-            levels.deviation(), tdma ? burst.period() : 0.0));
-        results.add(fingerprintResult(matches, bauded));
+        //Protocol-specific sync is stronger evidence than a generic modulation match.
+        if(protocol != null && protocol.score() > 0 &&
+            (HvdSmrCandidate.NAME.equals(protocol.name()) || IdenCandidate.NAME.equals(protocol.name()) ||
+                OpenSkyCandidate.NAME.equals(protocol.name()) || MixedP25.NAME.equals(protocol.name())))
+        {
+            results.add(new HeuristicResult(Heuristic.FINGERPRINT, protocol.score(), "Consistent with " + protocol.name()));
+        }
+        else
+        {
+            ProtocolFingerprint.Measurements measurements = new ProtocolFingerprint.Measurements(mBaudRate, bauded,
+                modulation.fsk(), modulation.psk(), modulation.pskOrder(), modulation.levelCount(levels),
+                levels.deviation(), tdma ? burst.period() : 0.0);
+            results.add(fingerprintResult(ProtocolFingerprint.match(measurements), bauded));
+        }
 
         //Transmission
         String kind = bauded >= 0.5 ? "a control channel or continuous data" : (voice >= 0.5 ?
